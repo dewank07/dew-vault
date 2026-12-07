@@ -7,7 +7,7 @@
   "app": {
     "windows": [{ "title": "Dew Vault", "width": 1000, "height": 720 }],
     "security": {
-      "csp": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src https://dew-vault.YOUR-SUBDOMAIN.workers.dev"
+      "csp": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src https://dew-vault.dewankrastogi007.workers.dev"
     }
   },
   "bundle": {

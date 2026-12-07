@@ -13,7 +13,7 @@ ALLOWED_ORIGINS = "tauri://localhost,http://tauri.localhost,https://tauri.localh
 [[d1_databases]]
 binding = "DB"
 database_name = "dew-vault"
-database_id = "REPLACE_WITH_ID_FROM_wrangler_d1_create"
+database_id = "06e2495e-a010-4b0f-8fc5-3bc4234ad2da"
 
 [[r2_buckets]]
 binding = "FILES"
