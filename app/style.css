@@ -58,7 +58,8 @@ main.narrow > .logo { justify-content: center; margin-bottom: 24px; font-size: 1
 form, section { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 24px; margin-bottom: 24px; }
 .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 24px; background: none; border: 0; padding: 0; }
 .grid form { margin: 0; }
-.below { display: flex; justify-content: center; gap: 16px; font-size: 14px; }
+.below { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px 16px; font-size: 14px; }
+.below a { white-space: nowrap; }
 
 /* ---- controls ---- */
 label { display: block; margin-bottom: 16px; font-size: 14px; line-height: 20px; color: var(--fg2); }

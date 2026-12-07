@@ -30,6 +30,17 @@ assert.match(C.generatePassword(), /^[A-Za-z0-9_-]{20}$/);
 assert.match(await C.fingerprint(kp.publicKey), /^[0-9A-F]{4}(-[0-9A-F]{4}){3}$/);
 console.log('crypto + totp: ok');
 
+// phone numbers: Indian numbers without a country code, other countries with +
+const { normPhone } = await import('../app/phone.js');
+for (const [input, want] of [
+  ['9876543210', '+919876543210'], ['98765 43210', '+919876543210'], ['098765-43210', '+919876543210'],
+  ['919876543210', '+919876543210'], ['+91 98765 43210', '+919876543210'], ['+91 098765 43210', '+919876543210'],
+  ['0091 98765 43210', '+919876543210'], ['(+91) 98765-43210', '+919876543210'],
+  ['+1 415 555 0132', '+14155550132'], ['+44 7700 900123', '+447700900123'], ['001 415 555 0132', '+14155550132'],
+]) assert.equal(normPhone(input), want, input);
+for (const bad of ['', '12345', '98765 4321', 'abc', '+12']) assert.throws(() => normPhone(bad), bad);
+console.log('phone: ok');
+
 if (!process.env.API) process.exit(0);
 
 // ---------------- end-to-end against a running worker ----------------
