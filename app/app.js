@@ -1,5 +1,6 @@
 import * as C from './crypto.js';
 import { API } from './config.js';
+import { normPhone } from './phone.js';
 
 // Everything sensitive lives only in this object, in memory. Nothing is written to disk/localStorage.
 const S = { token: null, encKey: null, priv: null, me: null, cols: new Map(), items: [], filter: '', q: '', notice: null };
@@ -40,11 +41,13 @@ function icon(name) {
 const logo = () => h('div', { className: 'logo' }, icon('lock'), 'Dew Vault');
 const keytag = (fp) => h('span', { className: 'keytag', title: 'Key fingerprint' }, fp || '—');
 
-function normPhone(p) {
-  const v = String(p).replace(/[\s()-]/g, '');
-  if (!/^\+\d{8,15}$/.test(v)) throw new Error('Use international format, like +919876543210');
-  return v;
-}
+// Only the mobile number is remembered on the device. The master password goes to the
+// browser's or phone's own password manager if the person chooses to save it there,
+// and the authenticator code is asked for on every sign-in.
+const SAVED_PHONE = 'dewvault.phone';
+const savedPhone = () => { try { return localStorage.getItem(SAVED_PHONE) || ''; } catch { return ''; } };
+const rememberPhone = (p) => { try { p ? localStorage.setItem(SAVED_PHONE, p) : localStorage.removeItem(SAVED_PHONE); } catch {} };
+const PHONE_HINT = '98765 43210';
 
 async function api(path, { method = 'GET', body, bytes } = {}) {
   const headers = {};
@@ -102,24 +105,35 @@ const copyBtn = (value, cls = '') => btn('Copy', async (e) => {
 
 // ---------- sign in / enroll / first setup ----------
 function loginView(fp) {
-  render(h('main', { className: 'narrow' },
-    logo(),
-    fp ? h('p', { className: 'ok-msg' }, 'Account ready. Read this key to the admin', keytag(fp)) : null,
-    form('Sign in', [
-      ['phone', 'Mobile number', 'tel', { placeholder: '+919876543210', autocomplete: 'username' }],
-      ['password', 'Master password', 'password', { autocomplete: 'current-password' }],
-      ['code', 'Code from your authenticator app', 'text', { inputmode: 'numeric', pattern: '\\d{6}', maxlength: 6, placeholder: '6 digits', class: 'mono' }],
-    ], 'Unlock', async (v) => {
+  const saved = savedPhone();
+  const f = form('Sign in', [
+    ['phone', 'Mobile number', 'tel', { value: saved, placeholder: PHONE_HINT, autocomplete: 'username' }],
+    ['password', 'Master password', 'password', { autocomplete: 'current-password' }],
+    ['code', 'Code from your authenticator app', 'text', { inputmode: 'numeric', pattern: '\\d{6}', maxlength: 6, placeholder: '6 digits', autocomplete: 'one-time-code', class: 'mono' }],
+  ], 'Unlock', async (v, form) => {
+    try {
       const phone = normPhone(v.phone);
       const { kdfSalt } = await api('/api/prelogin', { method: 'POST', body: { phone } });
       const { encKey, authKey } = await C.deriveKeys(v.password, kdfSalt);
       const { token } = await api('/api/login', { method: 'POST', body: { phone, authKey, code: v.code } });
+      rememberPhone(v.remember === 'on' ? phone : '');
       Object.assign(S, { token, encKey });
       await loadVault();
       bump();
       vaultView();
-    }),
-    h('p', { className: 'below' }, link('I have an invite code', () => enrollView()), link('First-time setup', setupView))));
+    } catch (e) {
+      form.code.value = ''; // a code works once; ask for a fresh one
+      throw e;
+    }
+  }, h('label', { className: 'check' }, h('input', { type: 'checkbox', name: 'remember', checked: true }), 'Remember my number on this device'));
+  render(h('main', { className: 'narrow' },
+    logo(),
+    fp ? h('p', { className: 'ok-msg' }, 'Account ready. Read this key to the admin', keytag(fp)) : null,
+    f,
+    h('p', { className: 'below' },
+      saved ? link('Use a different number', () => { rememberPhone(''); loginView(); }) : null,
+      link('I have an invite code', () => enrollView()), link('First-time setup', setupView))));
+  (saved ? f.password : f.phone).focus();
 }
 
 function setupView() {
@@ -128,7 +142,7 @@ function setupView() {
     form('First-time setup', [
       ['token', 'Setup token', 'password'],
       ['name', 'Your name'],
-      ['phone', 'Your mobile number', 'tel', { placeholder: '+919876543210' }],
+      ['phone', 'Your mobile number', 'tel', { placeholder: PHONE_HINT }],
     ], 'Create admin', async (v) => {
       const phone = normPhone(v.phone);
       const { invite } = await api('/api/setup', { method: 'POST', body: { token: v.token, name: v.name, phone } });
@@ -141,7 +155,7 @@ function enrollView(phone = '', invite = '') {
   render(h('main', { className: 'narrow' },
     logo(),
     form('Set up your account', [
-      ['phone', 'Mobile number', 'tel', { value: phone, placeholder: '+919876543210' }],
+      ['phone', 'Mobile number', 'tel', { value: phone, placeholder: PHONE_HINT, autocomplete: 'username' }],
       ['invite', 'Invite code', 'text', { value: invite, class: 'mono' }],
       ['password', 'Master password', 'password', { minlength: 12, autocomplete: 'new-password', placeholder: 'At least 12 characters' }],
       ['password2', 'Repeat master password', 'password', { autocomplete: 'new-password' }],
@@ -166,6 +180,7 @@ function totpView(phone, invite, { totpSecret, otpauth }, fp) {
       ['code', 'Code your authenticator app shows now', 'text', { inputmode: 'numeric', pattern: '\\d{6}', maxlength: 6, placeholder: '6 digits', class: 'mono' }],
     ], 'Finish setup', async (v) => {
       await api('/api/enroll/confirm', { method: 'POST', body: { phone, invite, code: v.code } });
+      rememberPhone(phone);
       loginView(fp);
     },
     h('ol', { className: 'steps', 'data-top': '1' },
@@ -389,7 +404,7 @@ async function adminView() {
     h('div', { className: 'grid' },
       form('Invite someone', [
         ['name', 'Name'],
-        ['phone', 'Mobile number', 'tel', { placeholder: '+919876543210' }],
+        ['phone', 'Mobile number', 'tel', { placeholder: PHONE_HINT }],
       ], 'Create invite', async (v, f) => {
         const r = await api('/api/admin/invite', { method: 'POST', body: { name: v.name, phone: normPhone(v.phone), is_admin: v.is_admin === 'on' } });
         f.reset();
