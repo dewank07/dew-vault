@@ -1,0 +1,24 @@
+name = "dew-vault"
+main = "src/index.js"
+compatibility_date = "2025-06-01"
+
+# The web/PWA client is served from the same Worker.
+[assets]
+directory = "../app"
+
+[vars]
+# Origins of the desktop/Android apps (Tauri). Browser/PWA use same-origin and need no entry.
+ALLOWED_ORIGINS = "tauri://localhost,http://tauri.localhost,https://tauri.localhost"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "dew-vault"
+database_id = "REPLACE_WITH_ID_FROM_wrangler_d1_create"
+
+[[r2_buckets]]
+binding = "FILES"
+bucket_name = "dew-vault-files"
+
+# Secrets (never in this file):
+#   npx wrangler secret put SERVER_SECRET   -> 32+ random chars
+#   npx wrangler secret put SETUP_TOKEN     -> 16+ random chars, only used once for the first admin

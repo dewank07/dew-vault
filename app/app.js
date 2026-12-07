@@ -1,0 +1,416 @@
+import * as C from './crypto.js';
+import { API } from './config.js';
+
+// Everything sensitive lives only in this object, in memory. Nothing is written to disk/localStorage.
+const S = { token: null, encKey: null, priv: null, me: null, cols: new Map(), items: [], filter: '', q: '', notice: null };
+const $app = document.getElementById('app');
+const IDLE_LOCK_MS = 5 * 60 * 1000;
+
+// ---------- tiny DOM helper (textContent only: vault data can never inject HTML) ----------
+function h(tag, props, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k === 'className' || k === 'value' || k === 'checked' || k === 'disabled' || k === 'selected') el[k] = v;
+    else if (v !== false && v != null) el.setAttribute(k, v === true ? '' : v);
+  }
+  for (const k of kids.flat()) if (k != null && k !== false) el.append(k instanceof Node ? k : String(k));
+  return el;
+}
+const render = (...nodes) => $app.replaceChildren(...nodes);
+const link = (text, fn) => h('a', { href: '#', onclick: (e) => { e.preventDefault(); fn(); } }, text);
+const btn = (text, fn, cls = '') => h('button', { type: 'button', className: cls, onclick: fn }, text);
+
+// lucide icons (constant markup, never data)
+const ICONS = {
+  lock: '<rect width="18" height="11" x="3" y="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+  clip: '<path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/>',
+  download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/>',
+  back: '<path d="m15 18-6-6 6-6"/>',
+  file: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/>',
+};
+function icon(name) {
+  const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  s.setAttribute('viewBox', '0 0 24 24');
+  s.setAttribute('class', 'icon');
+  s.setAttribute('aria-hidden', 'true');
+  s.innerHTML = ICONS[name];
+  return s;
+}
+const logo = () => h('div', { className: 'logo' }, icon('lock'), 'Dew Vault');
+const keytag = (fp) => h('span', { className: 'keytag', title: 'Key fingerprint' }, fp || '—');
+
+function normPhone(p) {
+  const v = String(p).replace(/[\s()-]/g, '');
+  if (!/^\+\d{8,15}$/.test(v)) throw new Error('Use international format, like +919876543210');
+  return v;
+}
+
+async function api(path, { method = 'GET', body, bytes } = {}) {
+  const headers = {};
+  if (S.token) headers.authorization = 'Bearer ' + S.token;
+  if (body !== undefined) headers['content-type'] = 'application/json';
+  const r = await fetch(API + path, { method, headers, body: bytes ?? (body !== undefined ? JSON.stringify(body) : undefined) });
+  if (r.status === 401 && S.token) { lock(); throw new Error('Session ended'); }
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
+  return (r.headers.get('content-type') || '').includes('json') ? r.json() : new Uint8Array(await r.arrayBuffer());
+}
+
+// Form with inline error display and a busy state.
+function form(title, fields, label, onsubmit, ...extra) {
+  const err = h('p', { className: 'err', role: 'alert' });
+  const f = h('form', {
+    onsubmit: async (e) => {
+      e.preventDefault();
+      err.textContent = '';
+      const b = f.querySelector('button[type=submit]');
+      b.disabled = true; b.textContent = 'Working…';
+      try { await onsubmit(Object.fromEntries(new FormData(f)), f); }
+      catch (x) { err.textContent = x.message; }
+      finally { b.disabled = false; b.textContent = label; }
+    },
+  },
+  h('h2', {}, title),
+  ...extra.filter((x) => x?.dataset?.top),
+  ...fields.map(([name, lbl, type = 'text', attrs = {}]) =>
+    h('label', {}, lbl, h('input', { name, type, required: true, autocomplete: 'off', ...attrs }))),
+  ...extra.filter((x) => !x?.dataset?.top),
+  h('button', { type: 'submit', className: 'primary' }, label), err);
+  return f;
+}
+const sub = (text) => h('p', { className: 'sub', 'data-top': '1' }, text);
+
+// ---------- lock / idle ----------
+function lock() {
+  S.token && fetch(API + '/api/logout', { method: 'POST', headers: { authorization: 'Bearer ' + S.token } }).catch(() => {});
+  Object.assign(S, { token: null, encKey: null, priv: null, me: null, cols: new Map(), items: [] });
+  location.reload(); // drop every in-memory key with the page
+}
+let idle;
+const bump = () => { clearTimeout(idle); if (S.token) idle = setTimeout(lock, IDLE_LOCK_MS); };
+['pointerdown', 'keydown', 'scroll'].forEach((e) => addEventListener(e, bump, { passive: true }));
+
+async function copy(text) {
+  await navigator.clipboard.writeText(text);
+  setTimeout(() => navigator.clipboard.writeText('').catch(() => {}), 30000);
+}
+const copyBtn = (value, cls = '') => btn('Copy', async (e) => {
+  await copy(value);
+  e.target.textContent = 'Copied';
+  setTimeout(() => { e.target.textContent = 'Copy'; }, 2000);
+}, cls);
+
+// ---------- sign in / enroll / first setup ----------
+function loginView(fp) {
+  render(h('main', { className: 'narrow' },
+    logo(),
+    fp ? h('p', { className: 'ok-msg' }, 'Account ready. Read this key to the admin', keytag(fp)) : null,
+    form('Sign in', [
+      ['phone', 'Mobile number', 'tel', { placeholder: '+919876543210', autocomplete: 'username' }],
+      ['password', 'Master password', 'password', { autocomplete: 'current-password' }],
+      ['code', 'Code from your authenticator app', 'text', { inputmode: 'numeric', pattern: '\\d{6}', maxlength: 6, placeholder: '6 digits', class: 'mono' }],
+    ], 'Unlock', async (v) => {
+      const phone = normPhone(v.phone);
+      const { kdfSalt } = await api('/api/prelogin', { method: 'POST', body: { phone } });
+      const { encKey, authKey } = await C.deriveKeys(v.password, kdfSalt);
+      const { token } = await api('/api/login', { method: 'POST', body: { phone, authKey, code: v.code } });
+      Object.assign(S, { token, encKey });
+      await loadVault();
+      bump();
+      vaultView();
+    }),
+    h('p', { className: 'below' }, link('I have an invite code', () => enrollView()), link('First-time setup', setupView))));
+}
+
+function setupView() {
+  render(h('main', { className: 'narrow' },
+    logo(),
+    form('First-time setup', [
+      ['token', 'Setup token', 'password'],
+      ['name', 'Your name'],
+      ['phone', 'Your mobile number', 'tel', { placeholder: '+919876543210' }],
+    ], 'Create admin', async (v) => {
+      const phone = normPhone(v.phone);
+      const { invite } = await api('/api/setup', { method: 'POST', body: { token: v.token, name: v.name, phone } });
+      enrollView(phone, invite);
+    }, sub('Creates the admin account. Works once, with the SETUP_TOKEN you set on the server.')),
+    h('p', { className: 'below' }, link('Back to sign in', () => loginView()))));
+}
+
+function enrollView(phone = '', invite = '') {
+  render(h('main', { className: 'narrow' },
+    logo(),
+    form('Set up your account', [
+      ['phone', 'Mobile number', 'tel', { value: phone, placeholder: '+919876543210' }],
+      ['invite', 'Invite code', 'text', { value: invite, class: 'mono' }],
+      ['password', 'Master password', 'password', { minlength: 12, autocomplete: 'new-password', placeholder: 'At least 12 characters' }],
+      ['password2', 'Repeat master password', 'password', { autocomplete: 'new-password' }],
+    ], 'Continue', async (v) => {
+      const p = normPhone(v.phone);
+      if (v.password !== v.password2) throw new Error('Passwords do not match');
+      if (v.password.length < 12) throw new Error('Use at least 12 characters. A short sentence works well');
+      const kdfSalt = C.b64(C.rand(16));
+      const { encKey, authKey } = await C.deriveKeys(v.password, kdfSalt);
+      const { publicKey, privateKeyEnc } = await C.newKeyPair(encKey);
+      const r = await api('/api/enroll', { method: 'POST', body: { phone: p, invite: v.invite.trim(), kdfSalt, authKey, publicKey, privateKeyEnc } });
+      totpView(p, v.invite.trim(), r, await C.fingerprint(publicKey));
+    }, sub('Nobody can recover your master password, not even the admin. Write it on paper and keep it somewhere safe.')),
+    h('p', { className: 'below' }, link('Back to sign in', () => loginView()))));
+}
+
+function totpView(phone, invite, { totpSecret, otpauth }, fp) {
+  const key = totpSecret.match(/.{4}/g).join(' ');
+  render(h('main', { className: 'narrow' },
+    logo(),
+    form('Turn on 2-step verification', [
+      ['code', 'Code your authenticator app shows now', 'text', { inputmode: 'numeric', pattern: '\\d{6}', maxlength: 6, placeholder: '6 digits', class: 'mono' }],
+    ], 'Finish setup', async (v) => {
+      await api('/api/enroll/confirm', { method: 'POST', body: { phone, invite, code: v.code } });
+      loginView(fp);
+    },
+    h('ol', { className: 'steps', 'data-top': '1' },
+      h('li', {}, 'Open Google Authenticator, Microsoft Authenticator or Authy'),
+      h('li', {}, 'Choose “Enter a setup key” and type the key below, or ', h('a', { href: otpauth }, 'open it on this phone'))),
+    h('div', { className: 'code', 'data-top': '1' }, key, copyBtn(totpSecret, 'quiet')),
+    h('p', { className: 'ok-msg', 'data-top': '1' }, 'Your key, for the admin to check', keytag(fp)))));
+}
+
+// ---------- vault ----------
+async function loadVault() {
+  const v = await api('/api/vault');
+  S.me = v.me;
+  S.priv ||= await C.loadPrivateKey(S.encKey, v.me.private_key_enc);
+  S.cols = new Map();
+  for (const c of v.collections) {
+    const raw = await C.unwrapKey(S.priv, c.key_wrapped);
+    const key = await C.aesKey(raw);
+    S.cols.set(c.collection_id, { id: c.collection_id, raw, key, canWrite: !!c.can_write, name: (await C.openJson(key, c.name_enc)).name });
+  }
+  S.items = [];
+  for (const it of v.items) {
+    const c = S.cols.get(it.collection_id);
+    if (c) S.items.push({ ...it, data: await C.openJson(c.key, it.data_enc) });
+  }
+  S.items.sort((a, b) => a.data.title.localeCompare(b.data.title));
+}
+
+function shell(active, ...content) {
+  const tab = (name, fn) => h('button', { type: 'button', className: active === name ? 'on' : '', onclick: fn }, name);
+  render(
+    h('header', {},
+      logo(),
+      h('nav', {},
+        tab('Vault', vaultView),
+        S.me.is_admin ? tab('Admin', adminView) : null,
+        btn('Lock', lock, 'quiet'))),
+    h('main', {}, ...content));
+}
+const backLink = (fn) => h('a', { href: '#', className: 'back', onclick: (e) => { e.preventDefault(); fn(); } }, icon('back'), 'Vault');
+
+function vaultView() {
+  const cols = [...S.cols.values()];
+  const list = S.items.filter((it) => (!S.filter || it.collection_id === +S.filter) &&
+    (!S.q || JSON.stringify(it.data).toLowerCase().includes(S.q.toLowerCase())));
+  shell('Vault',
+    h('div', { className: 'bar' },
+      h('input', { type: 'search', placeholder: 'Search', 'aria-label': 'Search', value: S.q, oninput: (e) => { S.q = e.target.value; clearTimeout(S.t); S.t = setTimeout(vaultView, 250); } }),
+      h('select', { 'aria-label': 'Collection', onchange: (e) => { S.filter = e.target.value; vaultView(); } },
+        h('option', { value: '' }, 'All collections'),
+        cols.map((c) => h('option', { value: c.id, selected: String(c.id) === String(S.filter) }, c.name))),
+      cols.some((c) => c.canWrite) ? btn('Add item', () => editView(), 'primary') : null),
+    cols.length === 0
+      ? h('p', { className: 'empty' }, 'Nothing is shared with you yet. Ask the admin to give you access.')
+      : list.length === 0
+        ? h('p', { className: 'empty' }, S.q ? `Nothing matches “${S.q}”` : 'This collection is empty')
+        : h('ul', { className: 'list' }, list.map((it) =>
+          h('li', { onclick: () => itemView(it), tabindex: 0, onkeydown: (e) => e.key === 'Enter' && itemView(it) },
+            h('div', {}, h('b', {}, it.data.title), h('span', {}, S.cols.get(it.collection_id).name)),
+            it.has_file ? icon('clip') : null))));
+  const s = document.querySelector('input[type=search]');
+  s?.focus(); s?.setSelectionRange(s.value.length, s.value.length);
+}
+
+function ledgerRow(label, value, hidden) {
+  if (!value) return null;
+  const dd = h('dd', {}, hidden ? '••••••••' : value);
+  return h('div', {}, h('dt', {}, label), dd,
+    h('span', { className: 'acts' },
+      hidden ? btn('Show', (e) => { const s = dd.textContent === value; dd.textContent = s ? '••••••••' : value; e.target.textContent = s ? 'Show' : 'Hide'; }) : null,
+      btn('Copy', async (e) => { await copy(value); e.target.textContent = 'Copied'; setTimeout(() => { e.target.textContent = 'Copy'; }, 2000); })));
+}
+
+function itemView(it) {
+  const c = S.cols.get(it.collection_id), d = it.data;
+  shell('Vault',
+    backLink(vaultView),
+    h('article', { className: 'file' },
+      h('div', { className: 'file-tab' }, c.name),
+      h('div', { className: 'file-body' },
+        h('h2', {}, d.title),
+        h('dl', { className: 'ledger' },
+          ledgerRow('Username or account', d.username),
+          ledgerRow('Password or PIN', d.password, true)),
+        d.notes ? h('pre', { className: 'notes' }, d.notes) : null,
+        it.has_file ? h('div', { className: 'attach' }, icon('file'), h('span', {}, d.fileName || 'Document'),
+          h('button', { type: 'button', onclick: async () => {
+            const bytes = await C.open(c.key, await api(`/api/items/${it.id}/file`));
+            const a = h('a', { href: URL.createObjectURL(new Blob([bytes], { type: d.fileType || 'application/octet-stream' })), download: d.fileName || 'document' });
+            a.click();
+            setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+          } }, icon('download'), 'Download')) : null,
+        c.canWrite ? h('div', { className: 'file-foot' },
+          btn('Delete', async () => {
+            if (!confirm(`Delete “${d.title}” for everyone?`)) return;
+            await api(`/api/items/${it.id}`, { method: 'DELETE' });
+            await loadVault(); vaultView();
+          }, 'danger'),
+          btn('Edit', () => editView(it))) : null)));
+}
+
+function editView(it) {
+  const writable = [...S.cols.values()].filter((c) => c.canWrite);
+  const d = it?.data || {};
+  const pw = h('input', { name: 'password', type: 'text', value: d.password || '', autocomplete: 'off', class: 'mono' });
+  const err = h('p', { className: 'err', role: 'alert' });
+  const f = h('form', {
+    onsubmit: async (e) => {
+      e.preventDefault(); err.textContent = '';
+      const b = f.querySelector('button[type=submit]'); b.disabled = true;
+      try {
+        const v = Object.fromEntries(new FormData(f));
+        const col = S.cols.get(it ? it.collection_id : +v.collection);
+        const file = v.file && v.file.size ? v.file : null;
+        if (file && file.size > 20 * 1024 * 1024) throw new Error('File too large. The limit is 20 MB');
+        const data = { title: v.title, username: v.username, password: v.password, notes: v.notes,
+          fileName: file ? file.name : d.fileName, fileType: file ? file.type : d.fileType };
+        const data_enc = await C.sealJson(col.key, data);
+        let id = it?.id;
+        if (it) await api(`/api/items/${id}`, { method: 'PUT', body: { data_enc } });
+        else ({ id } = await api('/api/items', { method: 'POST', body: { collection_id: col.id, data_enc } }));
+        if (file) await api(`/api/items/${id}/file`, { method: 'PUT', bytes: await C.seal(col.key, new Uint8Array(await file.arrayBuffer())) });
+        await loadVault();
+        vaultView();
+      } catch (x) { err.textContent = x.message; b.disabled = false; }
+    },
+  },
+  h('h2', {}, it ? `Edit ${d.title}` : 'Add item'),
+  h('p', { className: 'sub' }, 'Encrypted on this device before it is saved'),
+  it ? null : h('label', {}, 'Collection', h('select', { name: 'collection' }, writable.map((c) => h('option', { value: c.id, selected: +S.filter === c.id }, c.name)))),
+  h('label', {}, 'Title', h('input', { name: 'title', required: true, value: d.title || '', placeholder: 'SBI net banking, Papa’s Aadhaar' })),
+  h('label', {}, 'Username or account number', h('input', { name: 'username', value: d.username || '', autocomplete: 'off', class: 'mono' })),
+  h('label', {}, 'Password or PIN', h('div', { className: 'bar' }, pw, btn('Generate', () => { pw.value = C.generatePassword(); }))),
+  h('label', {}, 'Notes', h('textarea', { name: 'notes', rows: 5 }, d.notes || '')),
+  h('label', {}, it?.has_file ? 'Replace document' : 'Document or photo, up to 20 MB', h('input', { name: 'file', type: 'file' })),
+  h('button', { type: 'submit', className: 'primary' }, 'Save'), err);
+  shell('Vault', backLink(vaultView), f);
+}
+
+// ---------- admin ----------
+const ACTIONS = {
+  setup: 'Set up the vault', enrolled: 'Finished account setup', login: 'Signed in', login_failed: 'Failed sign-in',
+  item_create: 'Added item', item_update: 'Edited item', item_delete: 'Deleted item',
+  file_read: 'Opened document', file_write: 'Uploaded document',
+  invite: 'Invited person', user_delete: 'Removed person', user_reset: 'Reset person',
+  collection_create: 'Created collection', collection_delete: 'Deleted collection', grant: 'Changed access', revoke: 'Removed access',
+};
+const describe = (a) => { const [k, ...rest] = a.split(':'); return [ACTIONS[k] || k, rest.length ? ` #${rest[0]}` : '']; };
+
+async function adminView() {
+  const [{ users, access }, log] = await Promise.all([api('/api/admin/users'), api('/api/admin/audit')]);
+  const cols = [...S.cols.values()];
+  const fps = new Map();
+  for (const u of users) if (u.public_key) fps.set(u.id, await C.fingerprint(u.public_key));
+  const acc = (uid, cid) => access.find((a) => a.user_id === uid && a.collection_id === cid);
+  const refresh = async () => { await loadVault(); adminView(); };
+  const showCode = (title, code, note) => { S.notice = { title, code, note }; refresh(); };
+
+  // Wrap a collection key for someone. The fingerprint check stops a tampered server swapping in its own key.
+  const wrapFor = async (u, c, canWrite) => {
+    if (!u.public_key || !u.active) return api('/api/admin/access', { method: 'PUT', body: { user_id: u.id, collection_id: c.id, can_write: canWrite } });
+    if (!S.verified?.has(u.id)) {
+      if (!confirm(`Check with ${u.name} in person or on a call.\nDoes their app show this key?\n\n${fps.get(u.id)}`)) throw new Error('Not checked, so nothing was shared');
+      (S.verified ||= new Set()).add(u.id);
+    }
+    return api('/api/admin/access', { method: 'PUT', body: { user_id: u.id, collection_id: c.id, can_write: canWrite, key_wrapped: await C.wrapKey(u.public_key, c.raw) } });
+  };
+
+  const accessCell = (u, c) => {
+    const a = acc(u.id, c.id);
+    const cur = !a ? 'none' : a.can_write ? 'write' : 'read';
+    return h('td', {},
+      h('select', {
+        'aria-label': `${u.name} access to ${c.name}`,
+        onchange: async (e) => {
+          try {
+            if (e.target.value === 'none') await api('/api/admin/access', { method: 'DELETE', body: { user_id: u.id, collection_id: c.id } });
+            else await wrapFor(u, c, e.target.value === 'write');
+            refresh();
+          } catch (x) { alert(x.message); refresh(); }
+        },
+      }, ['none', 'read', 'write'].map((o) => h('option', { value: o, selected: o === cur }, { none: 'No access', read: 'View', write: 'View and edit' }[o]))),
+      a && !a.wrapped ? h('small', { className: 'state' }, u.active ? 'Waiting for approval' : 'After setup') : null);
+  };
+
+  const pendingRows = (u) => access.filter((a) => a.user_id === u.id && !a.wrapped && S.cols.has(a.collection_id));
+  const approve = async (u) => {
+    try { for (const a of pendingRows(u)) await wrapFor(u, S.cols.get(a.collection_id), !!a.can_write); }
+    catch (x) { alert(x.message); }
+    refresh();
+  };
+
+  const n = S.notice;
+  S.notice = null;
+  shell('Admin',
+    n ? h('section', { className: 'notice' },
+      h('h3', {}, n.title),
+      h('div', { className: 'code' }, n.code, copyBtn(n.code, 'quiet')),
+      h('p', {}, n.note)) : null,
+    h('section', {},
+      h('h2', {}, 'People and access'),
+      h('p', { className: 'sub' }, 'Each person sees only the collections you give them. Admins see everything and manage people.'),
+      h('div', { className: 'scroll' }, h('table', {},
+        h('tr', {}, h('th', {}, 'Person'), cols.map((c) => h('th', {}, c.name)), h('th', {}, '')),
+        users.map((u) => h('tr', {},
+          h('td', { className: 'person' }, h('b', {}, u.name), h('small', { className: 'mono' }, u.phone + (u.is_admin ? ' · admin' : '')),
+            u.active ? keytag(fps.get(u.id)) : h('small', { className: 'state' }, u.invited ? 'Invite sent' : 'Not set up'),
+            u.locked ? h('small', { className: 'state bad' }, 'Locked after failed sign-ins') : null),
+          cols.map((c) => (u.id === S.me.id ? h('td', { className: 'muted' }, 'Owner') : accessCell(u, c))),
+          h('td', {}, u.id === S.me.id ? null : h('div', { className: 'row-acts' },
+            u.active && pendingRows(u).length ? btn('Approve', () => approve(u), 'primary') : null,
+            btn('Reset', async () => {
+              if (!confirm(`Reset ${u.name}? They lose access until they set up again with a new invite code.`)) return;
+              const { invite } = await api(`/api/admin/users/${u.id}/reset`, { method: 'POST' });
+              showCode(`New invite code for ${u.name}`, invite, 'Valid for 48 hours. Share it in person or on a call, not in a group chat.');
+            }, 'quiet'),
+            btn('Remove', async () => {
+              if (!confirm(`Remove ${u.name} completely?`)) return;
+              await api(`/api/admin/users/${u.id}`, { method: 'DELETE' }); refresh();
+            }, 'quiet danger')))))))),
+    h('div', { className: 'grid' },
+      form('Invite someone', [
+        ['name', 'Name'],
+        ['phone', 'Mobile number', 'tel', { placeholder: '+919876543210' }],
+      ], 'Create invite', async (v, f) => {
+        const r = await api('/api/admin/invite', { method: 'POST', body: { name: v.name, phone: normPhone(v.phone), is_admin: v.is_admin === 'on' } });
+        f.reset();
+        showCode(`Invite code for ${v.name}`, r.invite, 'Valid for 48 hours. Share it in person or on a call, not in a group chat.');
+      }, h('label', { className: 'check' }, h('input', { type: 'checkbox', name: 'is_admin' }), 'Make admin')),
+      form('Collections', [['name', 'New collection', 'text', { placeholder: 'Bank, Medical, ID documents' }]], 'Create collection', async (v) => {
+        const raw = C.rand(32);
+        const key = await C.aesKey(raw);
+        await api('/api/admin/collections', { method: 'POST', body: { name_enc: await C.sealJson(key, { name: v.name }), key_wrapped: await C.wrapKey(S.me.public_key, raw) } });
+        refresh();
+      }, cols.length ? h('ul', { className: 'cols', 'data-top': '1' }, cols.map((c) => h('li', {}, c.name, btn('Delete', async () => {
+        if (prompt(`This deletes “${c.name}” and everything in it, for everyone. Type the name to confirm`) !== c.name) return;
+        await api(`/api/admin/collections/${c.id}`, { method: 'DELETE' }); refresh();
+      }, 'quiet danger')))) : null)),
+    h('section', {},
+      h('h2', {}, 'Activity'),
+      h('p', { className: 'sub' }, 'The last 200 sign-ins, changes and opened documents'),
+      h('div', { className: 'scroll short' }, h('table', { className: 'log' }, log.map((l) =>
+        h('tr', {}, h('td', {}, new Date(l.ts * 1000).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })),
+          h('td', {}, l.name || '—'), h('td', {}, ...describe(l.action)), h('td', { className: 'muted mono' }, l.ip)))))),
+    h('p', { className: 'foot' }, 'Your key', keytag(fps.get(S.me.id))));
+}
+
+loginView();

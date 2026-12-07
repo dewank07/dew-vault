@@ -1,0 +1,20 @@
+{
+  "name": "dew-vault",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node test/selftest.mjs",
+    "db:init": "cd worker && wrangler d1 execute dew-vault --remote --file=schema.sql",
+    "dev": "cd worker && wrangler d1 execute dew-vault --local --file=schema.sql && wrangler dev",
+    "deploy": "cd worker && wrangler deploy",
+    "icons": "tauri icon app/icon.svg",
+    "app:dev": "tauri dev",
+    "app:build": "tauri build",
+    "android:init": "tauri android init",
+    "android:build": "tauri android build"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2",
+    "wrangler": "^4"
+  }
+}
