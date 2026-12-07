@@ -29,6 +29,10 @@ const ICONS = {
   download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/>',
   back: '<path d="m15 18-6-6 6-6"/>',
   file: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/>',
+  folder: '<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>',
+  plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
+  users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
+  chev: '<path d="m9 18 6-6-6-6"/>',
 };
 function icon(name) {
   const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -48,6 +52,13 @@ const SAVED_PHONE = 'dewvault.phone';
 const savedPhone = () => { try { return localStorage.getItem(SAVED_PHONE) || ''; } catch { return ''; } };
 const rememberPhone = (p) => { try { p ? localStorage.setItem(SAVED_PHONE, p) : localStorage.removeItem(SAVED_PHONE); } catch {} };
 const PHONE_HINT = '98765 43210';
+
+// Chrome/Edge/Android offer installing the PWA; show our own "Install app" link when they do.
+let installEvt = null;
+addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installEvt = e; document.querySelector('.install')?.removeAttribute('hidden'); });
+const installLink = () => h('a', { href: '#', className: 'install', hidden: !installEvt, onclick: async (e) => {
+  e.preventDefault(); installEvt?.prompt(); await installEvt?.userChoice; installEvt = null; e.target.hidden = true;
+} }, 'Install app');
 
 async function api(path, { method = 'GET', body, bytes } = {}) {
   const headers = {};
@@ -132,7 +143,7 @@ function loginView(fp) {
     f,
     h('p', { className: 'below' },
       saved ? link('Use a different number', () => { rememberPhone(''); loginView(); }) : null,
-      link('I have an invite code', () => enrollView()), link('First-time setup', setupView))));
+      link('I have an invite code', () => enrollView()), link('First-time setup', setupView), installLink())));
   (saved ? f.password : f.phone).focus();
 }
 
@@ -209,30 +220,33 @@ async function loadVault() {
   S.items.sort((a, b) => a.data.title.localeCompare(b.data.title));
 }
 
+// On phones the nav becomes a bottom tab bar (see style.css); "Add" only shows there.
 function shell(active, ...content) {
-  const tab = (name, fn) => h('button', { type: 'button', className: active === name ? 'on' : '', onclick: fn }, name);
+  const tab = (name, ic, fn, cls = '') => h('button', { type: 'button', className: `${active === name ? 'on' : ''} ${cls}`, 'aria-current': active === name ? 'page' : false, onclick: fn }, icon(ic), h('span', {}, name));
   render(
     h('header', {},
       logo(),
       h('nav', {},
-        tab('Vault', vaultView),
-        S.me.is_admin ? tab('Admin', adminView) : null,
-        btn('Lock', lock, 'quiet'))),
+        tab('Vault', 'folder', vaultView),
+        canAdd() ? tab('Add', 'plus', () => editView(), 'add') : null,
+        S.me.is_admin ? tab('Admin', 'users', adminView) : null,
+        tab('Lock', 'lock', lock, 'lockbtn'))),
     h('main', {}, ...content));
 }
+const canAdd = () => [...S.cols.values()].some((c) => c.canWrite);
 const backLink = (fn) => h('a', { href: '#', className: 'back', onclick: (e) => { e.preventDefault(); fn(); } }, icon('back'), 'Vault');
 
 function vaultView() {
+  const typing = document.activeElement?.type === 'search';
   const cols = [...S.cols.values()];
+  const chip = (id, name) => h('button', { type: 'button', className: String(S.filter) === String(id) ? 'on' : '', onclick: () => { S.filter = id; vaultView(); } }, name);
   const list = S.items.filter((it) => (!S.filter || it.collection_id === +S.filter) &&
     (!S.q || JSON.stringify(it.data).toLowerCase().includes(S.q.toLowerCase())));
   shell('Vault',
     h('div', { className: 'bar' },
-      h('input', { type: 'search', placeholder: 'Search', 'aria-label': 'Search', value: S.q, oninput: (e) => { S.q = e.target.value; clearTimeout(S.t); S.t = setTimeout(vaultView, 250); } }),
-      h('select', { 'aria-label': 'Collection', onchange: (e) => { S.filter = e.target.value; vaultView(); } },
-        h('option', { value: '' }, 'All collections'),
-        cols.map((c) => h('option', { value: c.id, selected: String(c.id) === String(S.filter) }, c.name))),
-      cols.some((c) => c.canWrite) ? btn('Add item', () => editView(), 'primary') : null),
+      h('input', { type: 'search', placeholder: 'Search', 'aria-label': 'Search', enterkeyhint: 'search', value: S.q, oninput: (e) => { S.q = e.target.value; clearTimeout(S.t); S.t = setTimeout(vaultView, 250); } }),
+      canAdd() ? btn('Add item', () => editView(), 'primary add') : null),
+    cols.length > 1 ? h('div', { className: 'chips', 'aria-label': 'Collections' }, chip('', 'All'), cols.map((c) => chip(c.id, c.name))) : null,
     cols.length === 0
       ? h('p', { className: 'empty' }, 'Nothing is shared with you yet. Ask the admin to give you access.')
       : list.length === 0
@@ -240,9 +254,10 @@ function vaultView() {
         : h('ul', { className: 'list' }, list.map((it) =>
           h('li', { onclick: () => itemView(it), tabindex: 0, onkeydown: (e) => e.key === 'Enter' && itemView(it) },
             h('div', {}, h('b', {}, it.data.title), h('span', {}, S.cols.get(it.collection_id).name)),
-            it.has_file ? icon('clip') : null))));
-  const s = document.querySelector('input[type=search]');
-  s?.focus(); s?.setSelectionRange(s.value.length, s.value.length);
+            it.has_file ? icon('clip') : null, icon('chev')))));
+  // keep typing in the box after a re-render, but never pop the phone keyboard on its own
+  const s = typing && document.querySelector('input[type=search]');
+  if (s) { s.focus(); s.setSelectionRange(s.value.length, s.value.length); }
 }
 
 function ledgerRow(label, value, hidden) {
@@ -280,6 +295,7 @@ function itemView(it) {
             await loadVault(); vaultView();
           }, 'danger'),
           btn('Edit', () => editView(it))) : null)));
+  scrollTo(0, 0);
 }
 
 function editView(it) {
@@ -317,7 +333,8 @@ function editView(it) {
   h('label', {}, 'Notes', h('textarea', { name: 'notes', rows: 5 }, d.notes || '')),
   h('label', {}, it?.has_file ? 'Replace document' : 'Document or photo, up to 20 MB', h('input', { name: 'file', type: 'file' })),
   h('button', { type: 'submit', className: 'primary' }, 'Save'), err);
-  shell('Vault', backLink(vaultView), f);
+  shell(it ? 'Vault' : 'Add', backLink(vaultView), f);
+  scrollTo(0, 0);
 }
 
 // ---------- admin ----------
@@ -352,7 +369,7 @@ async function adminView() {
   const accessCell = (u, c) => {
     const a = acc(u.id, c.id);
     const cur = !a ? 'none' : a.can_write ? 'write' : 'read';
-    return h('td', {},
+    return h('td', { 'data-label': c.name },
       h('select', {
         'aria-label': `${u.name} access to ${c.name}`,
         onchange: async (e) => {
@@ -383,13 +400,13 @@ async function adminView() {
     h('section', {},
       h('h2', {}, 'People and access'),
       h('p', { className: 'sub' }, 'Each person sees only the collections you give them. Admins see everything and manage people.'),
-      h('div', { className: 'scroll' }, h('table', {},
-        h('tr', {}, h('th', {}, 'Person'), cols.map((c) => h('th', {}, c.name)), h('th', {}, '')),
+      h('div', { className: 'scroll' }, h('table', { className: 'people' },
+        h('tr', { className: 'head' }, h('th', {}, 'Person'), cols.map((c) => h('th', {}, c.name)), h('th', {}, '')),
         users.map((u) => h('tr', {},
           h('td', { className: 'person' }, h('b', {}, u.name), h('small', { className: 'mono' }, u.phone + (u.is_admin ? ' · admin' : '')),
             u.active ? keytag(fps.get(u.id)) : h('small', { className: 'state' }, u.invited ? 'Invite sent' : 'Not set up'),
             u.locked ? h('small', { className: 'state bad' }, 'Locked after failed sign-ins') : null),
-          cols.map((c) => (u.id === S.me.id ? h('td', { className: 'muted' }, 'Owner') : accessCell(u, c))),
+          cols.map((c) => (u.id === S.me.id ? h('td', { className: 'muted', 'data-label': c.name }, 'Owner') : accessCell(u, c))),
           h('td', {}, u.id === S.me.id ? null : h('div', { className: 'row-acts' },
             u.active && pendingRows(u).length ? btn('Approve', () => approve(u), 'primary') : null,
             btn('Reset', async () => {
