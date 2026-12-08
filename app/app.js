@@ -312,7 +312,10 @@ const fromNative = (data) => {
 };
 addEventListener('message', (e) => {
   if (!String(e.origin).startsWith(APP_ORIGIN)) return;
-  if (e.ports?.[0]) { nativePort = e.ports[0]; nativePort.onmessage = (m) => fromNative(m.data); }
+  if (e.ports?.[0]) {
+    nativePort = e.ports[0]; nativePort.onmessage = (m) => fromNative(m.data);
+    document.querySelectorAll('button.scan').forEach((b) => { b.hidden = false; }); // channel can open after the form
+  }
   fromNative(e.data);
 });
 const groupNum = (n) => digits(n).replace(/(\d{4})(?=\d)/g, '$1 ');
@@ -396,7 +399,7 @@ function editView(it) {
   const loginFields = h('div', {},
     h('label', {}, 'Username or account number', h('input', { name: 'username', value: d.username || '', autocomplete: 'off', class: 'mono' })),
     h('label', {}, 'Password or PIN', h('div', { className: 'bar' }, pw, btn('Generate', () => { pw.value = C.generatePassword(); }))));
-  const scanBtn = () => nativePort ? h('button', { type: 'button', className: 'scan', onclick: () => {
+  const scanBtn = () => h('button', { type: 'button', className: 'scan', hidden: !nativePort, onclick: () => {
     onCardScanned = (m) => {
       const f = cardFields.closest('form');
       f.number.value = groupNum(m.number);
@@ -406,7 +409,7 @@ function editView(it) {
       (m.holder ? f.cvv : f.holder).focus();
     };
     location.href = SCAN_INTENT;
-  } }, icon('card'), 'Scan card by tapping it on the phone') : null;
+  } }, icon('card'), 'Scan card by tapping it on the phone');
   const cardFields = h('div', {},
     scanBtn(),
     num('number', 'Card number', { value: groupNum(d.number), placeholder: '1234 5678 9012 3456', maxlength: 23, oninput: (e) => { e.target.value = groupNum(e.target.value).slice(0, 23); } }),

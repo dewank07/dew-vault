@@ -182,7 +182,7 @@ button.scan { width: 100%; height: 48px; margin-bottom: 16px; border-style: dash
 .list li .icon:last-child { width: 16px; height: 16px; }
 
 .person .state { display: flex; margin-top: 4px; }
-.install[hidden] { display: none; }
+.install[hidden], button.scan[hidden] { display: none; }
 
 /* ---- phones: bottom tab bar, full-width search, bigger targets, admin as cards ---- */
 @media (max-width: 720px) {
