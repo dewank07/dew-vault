@@ -31,6 +31,7 @@ ciphertext.
 **Honest limits.** No system is "unhackable". These are the remaining risks and how to handle them:
 - **Forgotten master password = that person's data is lost to them.** That is the price of zero-knowledge. An admin can *Reset* them, and they re-enroll and get access again. If **every admin** forgets, everything is gone. Print a recovery sheet (phone number + master password + TOTP setup key) and keep it in a locker.
 - **A hacked phone or laptop** (malware, keylogger) can see what you see. Keep devices updated and use a screen lock.
+- **"Remember me" trades some safety for convenience.** It keeps the password-derived keys on that device (as a key the browser will not export), so after a refresh or Lock only the authenticator code is needed. Anyone holding the unlocked device and the authenticator can then open the vault. Untick it on shared computers, and use "Forget this device" on one you stop using.
 - **The browser version** loads its code from your Worker. If your Cloudflare account were taken over, an attacker could serve tampered code. The **native apps bundle the code**, so they don't have this risk. Prefer the apps, and protect your Cloudflare account with a hardware key or TOTP.
 - **Revoking access** stops the server from sending the data. If that person had already saved a copy, it stays readable to them. For full revocation, create a new collection and move the items into it.
 - There is no SMS OTP, because no free SMS provider exists. Authenticator-app 2FA is also stronger than SMS, since SMS can be SIM-swapped.
