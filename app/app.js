@@ -33,6 +33,7 @@ const ICONS = {
   plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
   users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
   chev: '<path d="m9 18 6-6-6-6"/>',
+  image: '<rect width="18" height="18" x="3" y="3" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.09-3.09a2 2 0 0 0-2.82 0L6 21"/>',
 };
 function icon(name) {
   const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -304,6 +305,33 @@ function ledgerRow(label, value, hidden) {
       btn('Copy', async (e) => { await copy(value); e.target.textContent = 'Copied'; setTimeout(() => { e.target.textContent = 'Copy'; }, 2000); })));
 }
 
+// ---------- documents: each item holds several encrypted files; names and types sit in the item's own encrypted data ----------
+const MAX_FILE = 20 * 1024 * 1024;
+// items saved before multi-file support have one document, kept under the server's LEGACY id
+const filesOf = (d) => d.files || (d.fileName ? [{ id: '0000000000000000', name: d.fileName, type: d.fileType }] : []);
+const isImage = (f) => (f.type || '').startsWith('image/');
+const newFileId = () => Array.from(C.rand(12), (b) => b.toString(16).padStart(2, '0')).join('');
+const fileSize = (n) => (!n ? '' : n < 1e6 ? `${Math.max(1, Math.round(n / 1e3))} KB` : `${(n / 1e6).toFixed(1)} MB`);
+async function fileUrl(it, f) {
+  const bytes = await C.open(S.cols.get(it.collection_id).key, await api(`/api/items/${it.id}/files/${f.id}`));
+  return URL.createObjectURL(new Blob([bytes], { type: f.type || 'application/octet-stream' }));
+}
+function attachRow(it, f) {
+  const li = h('li', {}, icon(isImage(f) ? 'image' : 'file'), h('span', {}, f.name), h('small', {}, fileSize(f.size)),
+    isImage(f) ? btn('View', async (e) => {
+      const img = li.querySelector('img');
+      if (img) { URL.revokeObjectURL(img.src); img.remove(); e.target.textContent = 'View'; return; }
+      li.append(h('img', { src: await fileUrl(it, f), alt: f.name }));
+      e.target.textContent = 'Hide';
+    }) : null,
+    btn('Download', async () => {
+      const a = h('a', { href: await fileUrl(it, f), download: f.name });
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+    }));
+  return li;
+}
+
 function itemView(it) {
   const c = S.cols.get(it.collection_id), d = it.data;
   shell('Vault',
@@ -316,13 +344,7 @@ function itemView(it) {
           ledgerRow('Username or account', d.username),
           ledgerRow('Password or PIN', d.password, true)),
         d.notes ? h('pre', { className: 'notes' }, d.notes) : null,
-        it.has_file ? h('div', { className: 'attach' }, icon('file'), h('span', {}, d.fileName || 'Document'),
-          h('button', { type: 'button', onclick: async () => {
-            const bytes = await C.open(c.key, await api(`/api/items/${it.id}/file`));
-            const a = h('a', { href: URL.createObjectURL(new Blob([bytes], { type: d.fileType || 'application/octet-stream' })), download: d.fileName || 'document' });
-            a.click();
-            setTimeout(() => URL.revokeObjectURL(a.href), 10000);
-          } }, icon('download'), 'Download')) : null,
+        filesOf(d).length ? h('ul', { className: 'attach' }, filesOf(d).map((f) => attachRow(it, f))) : null,
         c.canWrite ? h('div', { className: 'file-foot' },
           btn('Delete', async () => {
             if (!confirm(`Delete “${d.title}” for everyone?`)) return;
@@ -337,6 +359,18 @@ function editView(it) {
   const writable = [...S.cols.values()].filter((c) => c.canWrite);
   const d = it?.data || {};
   const pw = h('input', { name: 'password', type: 'text', value: d.password || '', autocomplete: 'off', class: 'mono' });
+  const keep = [...filesOf(d)], added = [];
+  const box = h('ul', { className: 'attach' });
+  const fileRow = (f, list, i, note) => h('li', {}, icon(isImage(f) ? 'image' : 'file'), h('span', {}, f.name), h('small', {}, note + fileSize(f.size)),
+    btn('Remove', () => { list.splice(i, 1); drawFiles(); }, 'quiet danger'));
+  const drawFiles = () => box.replaceChildren(...keep.map((f, i) => fileRow(f, keep, i, '')), ...added.map((f, i) => fileRow(f, added, i, 'New · ')));
+  const picker = h('input', { type: 'file', multiple: true, accept: 'image/*,application/pdf', onchange: () => {
+    err.textContent = '';
+    for (const f of picker.files) f.size > MAX_FILE ? (err.textContent = `${f.name} is over 20 MB, so it was left out`) : added.push(f);
+    picker.value = '';
+    drawFiles();
+  } });
+  drawFiles();
   const err = h('p', { className: 'err', role: 'alert' });
   const f = h('form', {
     onsubmit: async (e) => {
@@ -345,18 +379,23 @@ function editView(it) {
       try {
         const v = Object.fromEntries(new FormData(f));
         const col = S.cols.get(it ? it.collection_id : +v.collection);
-        const file = v.file && v.file.size ? v.file : null;
-        if (file && file.size > 20 * 1024 * 1024) throw new Error('File too large. The limit is 20 MB');
-        const data = { title: v.title, username: v.username, password: v.password, notes: v.notes,
-          fileName: file ? file.name : d.fileName, fileType: file ? file.type : d.fileType };
-        const data_enc = await C.sealJson(col.key, data);
+        const base = { title: v.title, username: v.username, password: v.password, notes: v.notes };
+        const files = [...keep];
+        const seal = () => C.sealJson(col.key, { ...base, files });
         let id = it?.id;
-        if (it) await api(`/api/items/${id}`, { method: 'PUT', body: { data_enc } });
-        else ({ id } = await api('/api/items', { method: 'POST', body: { collection_id: col.id, data_enc } }));
-        if (file) await api(`/api/items/${id}/file`, { method: 'PUT', bytes: await C.seal(col.key, new Uint8Array(await file.arrayBuffer())) });
+        if (!it) ({ id } = await api('/api/items', { method: 'POST', body: { collection_id: col.id, data_enc: await seal() } }));
+        for (const [n, f] of added.entries()) {
+          b.textContent = `Uploading ${n + 1} of ${added.length}…`;
+          const fid = newFileId();
+          await api(`/api/items/${id}/files/${fid}`, { method: 'PUT', bytes: await C.seal(col.key, new Uint8Array(await f.arrayBuffer())) });
+          files.push({ id: fid, name: f.name, type: f.type, size: f.size });
+        }
+        await api(`/api/items/${id}`, { method: 'PUT', body: { data_enc: await seal() } });
+        const kept = new Set(keep.map((f) => f.id));
+        for (const f of filesOf(d)) if (!kept.has(f.id)) await api(`/api/items/${id}/files/${f.id}`, { method: 'DELETE' });
         await loadVault();
         vaultView();
-      } catch (x) { err.textContent = x.message; b.disabled = false; }
+      } catch (x) { err.textContent = x.message; b.disabled = false; b.textContent = 'Save'; }
     },
   },
   h('h2', {}, it ? `Edit ${d.title}` : 'Add item'),
@@ -366,7 +405,8 @@ function editView(it) {
   h('label', {}, 'Username or account number', h('input', { name: 'username', value: d.username || '', autocomplete: 'off', class: 'mono' })),
   h('label', {}, 'Password or PIN', h('div', { className: 'bar' }, pw, btn('Generate', () => { pw.value = C.generatePassword(); }))),
   h('label', {}, 'Notes', h('textarea', { name: 'notes', rows: 5 }, d.notes || '')),
-  h('label', {}, it?.has_file ? 'Replace document' : 'Document or photo, up to 20 MB', h('input', { name: 'file', type: 'file' })),
+  h('div', { className: 'docs' }, h('span', {}, 'Documents and photos'), box,
+    h('label', { className: 'pick' }, icon('plus'), 'Add photos or PDFs', picker), h('small', {}, 'Pick several at once. Up to 20 MB each')),
   h('button', { type: 'submit', className: 'primary' }, 'Save'), err);
   shell(it ? 'Vault' : 'Add', backLink(vaultView), f);
   scrollTo(0, 0);
@@ -376,7 +416,7 @@ function editView(it) {
 const ACTIONS = {
   setup: 'Set up the vault', enrolled: 'Finished account setup', login: 'Signed in', login_failed: 'Failed sign-in',
   item_create: 'Added item', item_update: 'Edited item', item_delete: 'Deleted item',
-  file_read: 'Opened document', file_write: 'Uploaded document',
+  file_read: 'Opened document', file_write: 'Uploaded document', file_delete: 'Removed document',
   invite: 'Invited person', user_delete: 'Removed person', user_reset: 'Reset person',
   collection_create: 'Created collection', collection_delete: 'Deleted collection', grant: 'Changed access', revoke: 'Removed access',
 };
