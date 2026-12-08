@@ -45,9 +45,19 @@ function icon(name) {
 const logo = () => h('div', { className: 'logo' }, icon('lock'), 'Dew Vault');
 const keytag = (fp) => h('span', { className: 'keytag', title: 'Key fingerprint' }, fp || '—');
 
-// Only the mobile number is remembered on the device. The master password goes to the
-// browser's or phone's own password manager if the person chooses to save it there,
-// and the authenticator code is asked for on every sign-in.
+// "Remember me": the number goes to localStorage, and the keys derived from the master
+// password go to IndexedDB as a non-extractable CryptoKey (this page can use it, nothing
+// can copy it out). The password itself is never stored. The authenticator code is still
+// asked for on every sign-in, so a refresh or Lock only needs the 6 digits.
+const idb = (mode, fn) => new Promise((res, rej) => {
+  const o = indexedDB.open('dewvault', 1);
+  o.onupgradeneeded = () => o.result.createObjectStore('kv');
+  o.onerror = () => rej(o.error);
+  o.onsuccess = () => { const r = fn(o.result.transaction('kv', mode).objectStore('kv')); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); };
+});
+const savedDevice = () => idb('readonly', (st) => st.get('device')).catch(() => null);
+const rememberDevice = (v) => idb('readwrite', (st) => (v ? st.put(v, 'device') : st.delete('device'))).catch(() => {});
+const forgetMe = async () => { rememberPhone(''); await rememberDevice(null); };
 const SAVED_PHONE = 'dewvault.phone';
 const savedPhone = () => { try { return localStorage.getItem(SAVED_PHONE) || ''; } catch { return ''; } };
 const rememberPhone = (p) => { try { p ? localStorage.setItem(SAVED_PHONE, p) : localStorage.removeItem(SAVED_PHONE); } catch {} };
@@ -115,7 +125,17 @@ const copyBtn = (value, cls = '') => btn('Copy', async (e) => {
 }, cls);
 
 // ---------- sign in / enroll / first setup ----------
-function loginView(fp) {
+async function signIn(phone, authKey, encKey, code) {
+  const { token } = await api('/api/login', { method: 'POST', body: { phone, authKey, code } });
+  Object.assign(S, { token, encKey });
+  await loadVault();
+  bump();
+  vaultView();
+}
+
+async function loginView(fp, withPassword = false) {
+  const dev = !withPassword && await savedDevice();
+  if (dev) return codeView(dev, fp);
   const saved = savedPhone();
   const f = form('Sign in', [
     ['phone', 'Mobile number', 'tel', { value: saved, placeholder: PHONE_HINT, autocomplete: 'username' }],
@@ -126,25 +146,40 @@ function loginView(fp) {
       const phone = normPhone(v.phone);
       const { kdfSalt } = await api('/api/prelogin', { method: 'POST', body: { phone } });
       const { encKey, authKey } = await C.deriveKeys(v.password, kdfSalt);
-      const { token } = await api('/api/login', { method: 'POST', body: { phone, authKey, code: v.code } });
-      rememberPhone(v.remember === 'on' ? phone : '');
-      Object.assign(S, { token, encKey });
-      await loadVault();
-      bump();
-      vaultView();
+      await signIn(phone, authKey, encKey, v.code);
+      if (v.remember === 'on') { rememberPhone(phone); await rememberDevice({ phone, encKey, authEnc: await C.sealJson(encKey, authKey) }); }
+      else await forgetMe();
     } catch (e) {
       form.code.value = ''; // a code works once; ask for a fresh one
       throw e;
     }
-  }, h('label', { className: 'check' }, h('input', { type: 'checkbox', name: 'remember', checked: true }), 'Remember my number on this device'));
+  }, h('label', { className: 'check' }, h('input', { type: 'checkbox', name: 'remember', checked: true }), 'Remember me on this device, so next time only the code is needed'));
   render(h('main', { className: 'narrow' },
     logo(),
     fp ? h('p', { className: 'ok-msg' }, 'Account ready. Read this key to the admin', keytag(fp)) : null,
     f,
     h('p', { className: 'below' },
-      saved ? link('Use a different number', () => { rememberPhone(''); loginView(); }) : null,
+      saved ? link('Use a different number', async () => { await forgetMe(); loginView(); }) : null,
       link('I have an invite code', () => enrollView()), link('First-time setup', setupView), installLink())));
   (saved ? f.password : f.phone).focus();
+}
+
+// Remembered device: only the authenticator code.
+function codeView(dev, fp) {
+  const f = form('Unlock', [
+    ['code', 'Code from your authenticator app', 'text', { inputmode: 'numeric', pattern: '\\d{6}', maxlength: 6, placeholder: '6 digits', autocomplete: 'one-time-code', class: 'mono' }],
+  ], 'Unlock', async (v, form) => {
+    try { await signIn(dev.phone, await C.openJson(dev.encKey, dev.authEnc), dev.encKey, v.code); }
+    catch (e) { form.code.value = ''; throw e; }
+  }, h('p', { className: 'sub', 'data-top': '1' }, 'Remembered on this device: ', h('span', { className: 'mono' }, dev.phone)));
+  render(h('main', { className: 'narrow' },
+    logo(),
+    fp ? h('p', { className: 'ok-msg' }, 'Account ready. Read this key to the admin', keytag(fp)) : null,
+    f,
+    h('p', { className: 'below' },
+      link('Sign in with password', () => loginView(null, true)),
+      link('Forget this device', async () => { await forgetMe(); loginView(); }), installLink())));
+  f.code.focus();
 }
 
 function setupView() {
