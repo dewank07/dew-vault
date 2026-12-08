@@ -1,54 +1,108 @@
-/*
- * Copyright 2020 Google Inc.
- *
- * Licensed under the Apache License, Version 2.0 (the "License");
- * you may not use this file except in compliance with the License.
- * You may obtain a copy of the License at
- *
- *      http://www.apache.org/licenses/LICENSE-2.0
- *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
- */
 package com.dewank.dewvault;
 
-import android.content.pm.ActivityInfo;
+import android.app.Activity;
+import android.content.ComponentName;
+import android.content.Intent;
 import android.net.Uri;
-import android.os.Build;
 import android.os.Bundle;
 
+import androidx.browser.customtabs.CustomTabColorSchemeParams;
+import androidx.browser.customtabs.CustomTabsCallback;
+import androidx.browser.customtabs.CustomTabsClient;
+import androidx.browser.customtabs.CustomTabsService;
+import androidx.browser.customtabs.CustomTabsServiceConnection;
+import androidx.browser.customtabs.CustomTabsSession;
+import androidx.browser.trusted.TrustedWebActivityIntentBuilder;
 
+/**
+ * Opens the vault full screen in Chrome (Trusted Web Activity) and keeps a message channel
+ * to the page, so the native card reader (ScanActivity) can hand it the details it read.
+ * The connection is bound to the application context so it outlives this activity.
+ */
+public class LauncherActivity extends Activity {
+    static final Uri APP_ORIGIN = Uri.parse("android-app://com.dewank.dewvault/");
 
-public class LauncherActivity
-        extends com.google.androidbrowserhelper.trusted.LauncherActivity {
-    
+    private static CustomTabsServiceConnection connection;
+    private static volatile CustomTabsSession session;
+    private static volatile boolean channelReady;
+    private boolean launched;
 
-    
+    /** Sends a message to the open vault page. Returns false when no channel is open. */
+    static boolean send(String message) {
+        CustomTabsSession s = session;
+        return s != null && channelReady && s.postMessage(message, null) == CustomTabsService.RESULT_SUCCESS;
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        // Setting an orientation crashes the app due to the transparent background on Android 8.0
-        // Oreo and below. We only set the orientation on Oreo and above. This only affects the
-        // splash screen and Chrome will still respect the orientation.
-        // See https://github.com/GoogleChromeLabs/bubblewrap/issues/496 for details.
-        if (Build.VERSION.SDK_INT > Build.VERSION_CODES.O) {
-            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT);
-        } else {
-            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+        Uri url = Uri.parse(getString(R.string.launchUrl));
+        String chrome = CustomTabsClient.getPackageName(this, null);
+        if (chrome == null) { // no TWA-capable browser: open the site in whatever browser there is
+            startActivity(new Intent(Intent.ACTION_VIEW, url));
+            finish();
+            return;
         }
+        if (connection != null) getApplicationContext().unbindService(connection);
+        channelReady = false;
+        connection = new CustomTabsServiceConnection() {
+            @Override
+            public void onCustomTabsServiceConnected(ComponentName name, CustomTabsClient client) {
+                client.warmup(0);
+                session = client.newSession(new Callback(url));
+                if (session == null) { launchPlain(url); return; }
+                // lets the page trust messages from this app (assetlinks: common.use_as_origin)
+                session.validateRelationship(CustomTabsService.RELATION_USE_AS_ORIGIN, APP_ORIGIN, null);
+                runOnUiThread(() -> launch(url));
+            }
+
+            @Override
+            public void onServiceDisconnected(ComponentName name) {
+                session = null;
+                channelReady = false;
+            }
+        };
+        if (!CustomTabsClient.bindCustomTabsService(getApplicationContext(), chrome, connection)) launchPlain(url);
+    }
+
+    private void launch(Uri url) {
+        if (launched) return;
+        launched = true;
+        int graphite = 0xFF161513; // matches the site's theme colour
+        new TrustedWebActivityIntentBuilder(url)
+                .setDefaultColorSchemeParams(new CustomTabColorSchemeParams.Builder()
+                        .setToolbarColor(graphite).setNavigationBarColor(graphite).build())
+                .build(session).launchTrustedWebActivity(this);
+    }
+
+    private void launchPlain(Uri url) {
+        runOnUiThread(() -> { startActivity(new Intent(Intent.ACTION_VIEW, url)); finish(); });
     }
 
     @Override
-    protected Uri getLaunchingUrl() {
-        // Get the original launch Url.
-        Uri uri = super.getLaunchingUrl();
+    protected void onRestart() {
+        super.onRestart();
+        if (launched) finish(); // back from the vault closes the app
+    }
 
-        
+    private static final class Callback extends CustomTabsCallback {
+        private final Uri site;
 
-        return uri;
+        Callback(Uri url) { site = Uri.parse(url.getScheme() + "://" + url.getHost()); }
+
+        @Override
+        public void onNavigationEvent(int event, Bundle extras) {
+            // every page load (including the reload on Lock) needs a fresh channel
+            if (event == NAVIGATION_FINISHED && session != null) {
+                channelReady = false;
+                session.requestPostMessageChannel(APP_ORIGIN, site, new Bundle());
+            }
+        }
+
+        @Override
+        public void onMessageChannelReady(Bundle extras) {
+            channelReady = true;
+            if (session != null) session.postMessage("{\"type\":\"ready\"}", null);
+        }
     }
 }

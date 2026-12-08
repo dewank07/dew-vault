@@ -33,6 +33,7 @@ const ICONS = {
   plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
   users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
   chev: '<path d="m9 18 6-6-6-6"/>',
+  card: '<rect width="20" height="14" x="2" y="5" rx="2"/><path d="M2 10h20"/>',
   image: '<rect width="18" height="18" x="3" y="3" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.09-3.09a2 2 0 0 0-2.82 0L6 21"/>',
 };
 function icon(name) {
@@ -298,6 +299,22 @@ function vaultView() {
 
 // ---------- cards: number, name, expiry, CVV and PIN, typed in (a web app cannot read the chip) ----------
 const digits = (s) => String(s || '').replace(/\D/g, '');
+
+// Inside the Android app, its native side opens a message channel to this page (origin android-app://…)
+// and sends what it read from a card's chip. In a plain browser none of this happens and
+// the Scan card button never shows.
+const APP_ORIGIN = 'android-app://com.dewank.dewvault';
+const SCAN_INTENT = 'intent:#Intent;action=com.dewank.dewvault.SCAN_CARD;package=com.dewank.dewvault;end';
+let nativePort = null, onCardScanned = null;
+const fromNative = (data) => {
+  let m; try { m = JSON.parse(data); } catch { return; }
+  if (m.type === 'card' && onCardScanned) onCardScanned(m);
+};
+addEventListener('message', (e) => {
+  if (!String(e.origin).startsWith(APP_ORIGIN)) return;
+  if (e.ports?.[0]) { nativePort = e.ports[0]; nativePort.onmessage = (m) => fromNative(m.data); }
+  fromNative(e.data);
+});
 const groupNum = (n) => digits(n).replace(/(\d{4})(?=\d)/g, '$1 ');
 const last4 = (n) => digits(n).slice(-4);
 
@@ -379,7 +396,19 @@ function editView(it) {
   const loginFields = h('div', {},
     h('label', {}, 'Username or account number', h('input', { name: 'username', value: d.username || '', autocomplete: 'off', class: 'mono' })),
     h('label', {}, 'Password or PIN', h('div', { className: 'bar' }, pw, btn('Generate', () => { pw.value = C.generatePassword(); }))));
+  const scanBtn = () => nativePort ? h('button', { type: 'button', className: 'scan', onclick: () => {
+    onCardScanned = (m) => {
+      const f = cardFields.closest('form');
+      f.number.value = groupNum(m.number);
+      if (m.expiry) f.expiry.value = m.expiry;
+      if (m.holder && !f.holder.value) f.holder.value = m.holder;
+      if (!f.title.value) f.title.value = 'Bank card ' + last4(m.number);
+      (m.holder ? f.cvv : f.holder).focus();
+    };
+    location.href = SCAN_INTENT;
+  } }, icon('card'), 'Scan card by tapping it on the phone') : null;
   const cardFields = h('div', {},
+    scanBtn(),
     num('number', 'Card number', { value: groupNum(d.number), placeholder: '1234 5678 9012 3456', maxlength: 23, oninput: (e) => { e.target.value = groupNum(e.target.value).slice(0, 23); } }),
     h('label', {}, 'Name on card', h('input', { name: 'holder', value: d.holder || '', autocomplete: 'off', autocapitalize: 'characters' })),
     h('div', { className: 'pair' },
