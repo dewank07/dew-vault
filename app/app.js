@@ -289,19 +289,25 @@ function vaultView() {
         ? h('p', { className: 'empty' }, S.q ? `Nothing matches “${S.q}”` : 'This collection is empty')
         : h('ul', { className: 'list' }, list.map((it) =>
           h('li', { onclick: () => itemView(it), tabindex: 0, onkeydown: (e) => e.key === 'Enter' && itemView(it) },
-            h('div', {}, h('b', {}, it.data.title), h('span', {}, S.cols.get(it.collection_id).name)),
+            h('div', {}, h('b', {}, it.data.title), h('span', {}, S.cols.get(it.collection_id).name + (it.data.kind === 'card' && it.data.number ? ` · •••• ${last4(it.data.number)}` : ''))),
             it.has_file ? icon('clip') : null, icon('chev')))));
   // keep typing in the box after a re-render, but never pop the phone keyboard on its own
   const s = typing && document.querySelector('input[type=search]');
   if (s) { s.focus(); s.setSelectionRange(s.value.length, s.value.length); }
 }
 
-function ledgerRow(label, value, hidden) {
+// ---------- cards: number, name, expiry, CVV and PIN, typed in (a web app cannot read the chip) ----------
+const digits = (s) => String(s || '').replace(/\D/g, '');
+const groupNum = (n) => digits(n).replace(/(\d{4})(?=\d)/g, '$1 ');
+const last4 = (n) => digits(n).slice(-4);
+
+// value is what Copy copies; shown is how it reads; mask stands in while hidden
+function ledgerRow(label, value, hidden, shown = value, mask = '••••••••') {
   if (!value) return null;
-  const dd = h('dd', {}, hidden ? '••••••••' : value);
+  const dd = h('dd', {}, hidden ? mask : shown);
   return h('div', {}, h('dt', {}, label), dd,
     h('span', { className: 'acts' },
-      hidden ? btn('Show', (e) => { const s = dd.textContent === value; dd.textContent = s ? '••••••••' : value; e.target.textContent = s ? 'Show' : 'Hide'; }) : null,
+      hidden ? btn('Show', (e) => { const on = dd.textContent === shown; dd.textContent = on ? mask : shown; e.target.textContent = on ? 'Show' : 'Hide'; }) : null,
       btn('Copy', async (e) => { await copy(value); e.target.textContent = 'Copied'; setTimeout(() => { e.target.textContent = 'Copy'; }, 2000); })));
 }
 
@@ -341,8 +347,16 @@ function itemView(it) {
       h('div', { className: 'file-body' },
         h('h2', {}, d.title),
         h('dl', { className: 'ledger' },
-          ledgerRow('Username or account', d.username),
-          ledgerRow('Password or PIN', d.password, true)),
+          ...(d.kind === 'card' ? [
+            ledgerRow('Card number', digits(d.number), true, groupNum(d.number), `•••• ${last4(d.number)}`),
+            ledgerRow('Name on card', d.holder),
+            ledgerRow('Valid till', d.expiry),
+            ledgerRow('CVV', d.cvv, true, d.cvv, '•••'),
+            ledgerRow('ATM PIN', d.pin, true, d.pin, '••••'),
+          ] : [
+            ledgerRow('Username or account', d.username),
+            ledgerRow('Password or PIN', d.password, true),
+          ])),
         d.notes ? h('pre', { className: 'notes' }, d.notes) : null,
         filesOf(d).length ? h('ul', { className: 'attach' }, filesOf(d).map((f) => attachRow(it, f))) : null,
         c.canWrite ? h('div', { className: 'file-foot' },
@@ -359,6 +373,28 @@ function editView(it) {
   const writable = [...S.cols.values()].filter((c) => c.canWrite);
   const d = it?.data || {};
   const pw = h('input', { name: 'password', type: 'text', value: d.password || '', autocomplete: 'off', class: 'mono' });
+  // login or card: both field groups stay in the form, only the chosen one shows and is saved
+  let kind = d.kind || 'login';
+  const num = (name, label, attrs = {}) => h('label', {}, label, h('input', { name, value: d[name] || '', inputmode: 'numeric', autocomplete: 'off', class: 'mono', ...attrs }));
+  const loginFields = h('div', {},
+    h('label', {}, 'Username or account number', h('input', { name: 'username', value: d.username || '', autocomplete: 'off', class: 'mono' })),
+    h('label', {}, 'Password or PIN', h('div', { className: 'bar' }, pw, btn('Generate', () => { pw.value = C.generatePassword(); }))));
+  const cardFields = h('div', {},
+    num('number', 'Card number', { value: groupNum(d.number), placeholder: '1234 5678 9012 3456', maxlength: 23, oninput: (e) => { e.target.value = groupNum(e.target.value).slice(0, 23); } }),
+    h('label', {}, 'Name on card', h('input', { name: 'holder', value: d.holder || '', autocomplete: 'off', autocapitalize: 'characters' })),
+    h('div', { className: 'pair' },
+      num('expiry', 'Valid till', { placeholder: 'MM/YY', maxlength: 5, oninput: (e) => { const x = digits(e.target.value).slice(0, 4); e.target.value = x.length > 2 ? `${x.slice(0, 2)}/${x.slice(2)}` : x; } }),
+      num('cvv', 'CVV', { placeholder: '3 digits', maxlength: 4 })),
+    num('pin', 'ATM PIN', { placeholder: 'Optional', maxlength: 6 }));
+  const kinds = { login: 'Login or account', card: 'Bank card' };
+  const kindPick = h('div', { className: 'chips kind', 'aria-label': 'Item type' });
+  const setKind = (k) => {
+    kind = k;
+    loginFields.hidden = k !== 'login';
+    cardFields.hidden = k !== 'card';
+    kindPick.replaceChildren(...Object.entries(kinds).map(([key, name]) => h('button', { type: 'button', className: key === k ? 'on' : '', onclick: () => setKind(key) }, name)));
+  };
+  setKind(kind);
   const keep = [...filesOf(d)], added = [];
   const box = h('ul', { className: 'attach' });
   const fileRow = (f, list, i, note) => h('li', {}, icon(isImage(f) ? 'image' : 'file'), h('span', {}, f.name), h('small', {}, note + fileSize(f.size)),
@@ -379,7 +415,9 @@ function editView(it) {
       try {
         const v = Object.fromEntries(new FormData(f));
         const col = S.cols.get(it ? it.collection_id : +v.collection);
-        const base = { title: v.title, username: v.username, password: v.password, notes: v.notes };
+        const base = kind === 'card'
+          ? { kind, title: v.title, number: digits(v.number), holder: v.holder, expiry: v.expiry, cvv: v.cvv, pin: v.pin, notes: v.notes }
+          : { title: v.title, username: v.username, password: v.password, notes: v.notes };
         const files = [...keep];
         const seal = () => C.sealJson(col.key, { ...base, files });
         let id = it?.id;
@@ -401,9 +439,9 @@ function editView(it) {
   h('h2', {}, it ? `Edit ${d.title}` : 'Add item'),
   h('p', { className: 'sub' }, 'Encrypted on this device before it is saved'),
   it ? null : h('label', {}, 'Collection', h('select', { name: 'collection' }, writable.map((c) => h('option', { value: c.id, selected: +S.filter === c.id }, c.name)))),
-  h('label', {}, 'Title', h('input', { name: 'title', required: true, value: d.title || '', placeholder: 'SBI net banking, Papa’s Aadhaar' })),
-  h('label', {}, 'Username or account number', h('input', { name: 'username', value: d.username || '', autocomplete: 'off', class: 'mono' })),
-  h('label', {}, 'Password or PIN', h('div', { className: 'bar' }, pw, btn('Generate', () => { pw.value = C.generatePassword(); }))),
+  kindPick,
+  h('label', {}, 'Title', h('input', { name: 'title', required: true, value: d.title || '', placeholder: 'SBI net banking, HDFC debit card' })),
+  loginFields, cardFields,
   h('label', {}, 'Notes', h('textarea', { name: 'notes', rows: 5 }, d.notes || '')),
   h('div', { className: 'docs' }, h('span', {}, 'Documents and photos'), box,
     h('label', { className: 'pick' }, icon('plus'), 'Add photos or PDFs', picker), h('small', {}, 'Pick several at once. Up to 20 MB each')),
