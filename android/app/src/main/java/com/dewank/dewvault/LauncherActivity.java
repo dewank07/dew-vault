@@ -20,8 +20,6 @@ import androidx.browser.trusted.TrustedWebActivityIntentBuilder;
  * The connection is bound to the application context so it outlives this activity.
  */
 public class LauncherActivity extends Activity {
-    static final Uri APP_ORIGIN = Uri.parse("android-app://com.dewank.dewvault/");
-
     private static CustomTabsServiceConnection connection;
     private static volatile CustomTabsSession session;
     private static volatile boolean channelReady;
@@ -49,10 +47,11 @@ public class LauncherActivity extends Activity {
             @Override
             public void onCustomTabsServiceConnected(ComponentName name, CustomTabsClient client) {
                 client.warmup(0);
-                session = client.newSession(new Callback(url));
+                Callback cb = new Callback(url);
+                session = client.newSession(cb);
                 if (session == null) { launchPlain(url); return; }
-                // lets the page trust messages from this app (assetlinks: common.use_as_origin)
-                session.validateRelationship(CustomTabsService.RELATION_USE_AS_ORIGIN, APP_ORIGIN, null);
+                // Chrome lets the app speak as the site's own origin once assetlinks grants common.use_as_origin
+                session.validateRelationship(CustomTabsService.RELATION_USE_AS_ORIGIN, cb.site, null);
                 runOnUiThread(() -> launch(url));
             }
 
@@ -86,17 +85,26 @@ public class LauncherActivity extends Activity {
     }
 
     private static final class Callback extends CustomTabsCallback {
-        private final Uri site;
+        final Uri site;
 
         Callback(Uri url) { site = Uri.parse(url.getScheme() + "://" + url.getHost()); }
 
         @Override
         public void onNavigationEvent(int event, Bundle extras) {
             // every page load (including the reload on Lock) needs a fresh channel
-            if (event == NAVIGATION_FINISHED && session != null) {
-                channelReady = false;
-                session.requestPostMessageChannel(APP_ORIGIN, site, new Bundle());
-            }
+            if (event == NAVIGATION_FINISHED) open();
+        }
+
+        @Override
+        public void onRelationshipValidationResult(int relation, Uri origin, boolean result, Bundle extras) {
+            if (result) open();
+        }
+
+        private void open() {
+            CustomTabsSession s = session;
+            if (s == null) return;
+            channelReady = false;
+            s.requestPostMessageChannel(site, site, new Bundle());
         }
 
         @Override
