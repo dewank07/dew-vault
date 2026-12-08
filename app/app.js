@@ -300,10 +300,9 @@ function vaultView() {
 // ---------- cards: number, name, expiry, CVV and PIN, typed in (a web app cannot read the chip) ----------
 const digits = (s) => String(s || '').replace(/\D/g, '');
 
-// Inside the Android app, its native side opens a message channel to this page (origin android-app://…)
-// and sends what it read from a card's chip. In a plain browser none of this happens and
-// the Scan card button never shows.
-const APP_ORIGIN = 'android-app://com.dewank.dewvault';
+// Inside the Android app, Chrome opens a message channel from the app's native side to this page
+// (the app speaks as this site's own origin, granted by assetlinks use_as_origin) and the app sends
+// what it read from a card's chip. In a plain browser none of this happens and the Scan card button never shows.
 const SCAN_INTENT = 'intent:#Intent;action=com.dewank.dewvault.SCAN_CARD;package=com.dewank.dewvault;end';
 let nativePort = null, onCardScanned = null;
 const fromNative = (data) => {
@@ -311,7 +310,7 @@ const fromNative = (data) => {
   if (m.type === 'card' && onCardScanned) onCardScanned(m);
 };
 addEventListener('message', (e) => {
-  if (!String(e.origin).startsWith(APP_ORIGIN)) return;
+  if (e.origin !== location.origin) return; // the app speaks as this site; other sites cannot
   if (e.ports?.[0]) {
     nativePort = e.ports[0]; nativePort.onmessage = (m) => fromNative(m.data);
     document.querySelectorAll('button.scan').forEach((b) => { b.hidden = false; }); // channel can open after the form
