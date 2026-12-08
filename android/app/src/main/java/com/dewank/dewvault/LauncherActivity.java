@@ -24,6 +24,14 @@ public class LauncherActivity extends Activity {
     private static volatile CustomTabsSession session;
     private static volatile boolean channelReady;
     private boolean launched;
+    // what happened to the page channel, shown on the scan screen when the card can't be handed over
+    private static volatile String browser = "?", link = "not checked", lastRequest = "none";
+    private static volatile int requests;
+
+    static String status() {
+        return "Browser " + browser + ". Site link: " + link + ". Channel asked " + requests
+                + "x (last: " + lastRequest + "), open: " + (channelReady ? "yes" : "no") + ".";
+    }
 
     /** Sends a message to the open vault page. Returns false when no channel is open. */
     static boolean send(String message) {
@@ -41,6 +49,9 @@ public class LauncherActivity extends Activity {
             finish();
             return;
         }
+        try { browser = chrome + " " + getPackageManager().getPackageInfo(chrome, 0).versionName; }
+        catch (Exception e) { browser = chrome; }
+        link = "pending"; requests = 0; lastRequest = "none";
         if (connection != null) getApplicationContext().unbindService(connection);
         channelReady = false;
         connection = new CustomTabsServiceConnection() {
@@ -52,6 +63,7 @@ public class LauncherActivity extends Activity {
                 if (session == null) { launchPlain(url); return; }
                 // Chrome lets the app speak as the site's own origin once assetlinks grants common.use_as_origin
                 session.validateRelationship(CustomTabsService.RELATION_USE_AS_ORIGIN, cb.site, null);
+                cb.open(); // also ask before the page loads; Chrome sets the channel up on load
                 runOnUiThread(() -> launch(url));
             }
 
@@ -97,14 +109,16 @@ public class LauncherActivity extends Activity {
 
         @Override
         public void onRelationshipValidationResult(int relation, Uri origin, boolean result, Bundle extras) {
+            link = result ? "yes" : "no";
             if (result) open();
         }
 
-        private void open() {
+        void open() {
             CustomTabsSession s = session;
             if (s == null) return;
             channelReady = false;
-            s.requestPostMessageChannel(site, site, new Bundle());
+            requests++;
+            lastRequest = s.requestPostMessageChannel(site, site, new Bundle()) ? "accepted" : "refused";
         }
 
         @Override

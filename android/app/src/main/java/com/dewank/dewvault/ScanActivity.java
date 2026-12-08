@@ -63,7 +63,7 @@ public class ScanActivity extends Activity implements NfcAdapter.ReaderCallback 
             startActivity(new Intent(Settings.ACTION_NFC_SETTINGS));
             return;
         }
-        status.setText("Hold your bank card flat against the back of the phone and keep it still.");
+        status.setText("Hold your bank card flat against the back of the phone and keep it still.\n\n" + LauncherActivity.status());
         nfc.enableReaderMode(this, this,
                 NfcAdapter.FLAG_READER_NFC_A | NfcAdapter.FLAG_READER_NFC_B | NfcAdapter.FLAG_READER_SKIP_NDEF_CHECK, null);
     }
@@ -86,7 +86,7 @@ public class ScanActivity extends Activity implements NfcAdapter.ReaderCallback 
             JSONObject msg = new JSONObject()
                     .put("type", "card").put("number", card.number).put("expiry", card.expiry).put("holder", card.holder);
             if (LauncherActivity.send(msg.toString())) runOnUiThread(this::finish);
-            else show("Open Dew Vault, go to the card form, and tap Scan card again.");
+            else show("Read the card, but couldn't hand it to the vault page.\n\n" + LauncherActivity.status());
         } catch (Exception e) {
             show("The card moved away. Hold it still against the phone and try again.");
         } finally {

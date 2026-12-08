@@ -305,6 +305,9 @@ const digits = (s) => String(s || '').replace(/\D/g, '');
 // what it read from a card's chip. In a plain browser none of this happens and the Scan card button never shows.
 const SCAN_INTENT = 'intent:#Intent;action=com.dewank.dewvault.SCAN_CARD;package=com.dewank.dewvault;end';
 let nativePort = null, onCardScanned = null;
+// Chrome sets this referrer when the app opens the page; remembered for this tab across Lock reloads
+if (document.referrer.startsWith('android-app://com.dewank.dewvault')) sessionStorage.setItem('inApp', '1');
+const inApp = sessionStorage.getItem('inApp') === '1';
 const fromNative = (data) => {
   let m; try { m = JSON.parse(data); } catch { return; }
   if (m.type === 'card' && onCardScanned) onCardScanned(m);
@@ -398,7 +401,7 @@ function editView(it) {
   const loginFields = h('div', {},
     h('label', {}, 'Username or account number', h('input', { name: 'username', value: d.username || '', autocomplete: 'off', class: 'mono' })),
     h('label', {}, 'Password or PIN', h('div', { className: 'bar' }, pw, btn('Generate', () => { pw.value = C.generatePassword(); }))));
-  const scanBtn = () => h('button', { type: 'button', className: 'scan', hidden: !nativePort, onclick: () => {
+  const scanBtn = () => h('button', { type: 'button', className: 'scan', hidden: !nativePort && !inApp, onclick: () => {
     onCardScanned = (m) => {
       const f = cardFields.closest('form');
       f.number.value = groupNum(m.number);

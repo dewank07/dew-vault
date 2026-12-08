@@ -186,6 +186,9 @@
                 android:resource="@xml/filepaths" />
         </provider>
 
+        <!-- Chrome binds here to carry the page message channel (card scan) -->
+        <service android:name="androidx.browser.customtabs.PostMessageService" android:exported="true" />
+
         <service
             android:name=".DelegationService"
             android:enabled="@bool/enableNotification"
