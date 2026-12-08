@@ -24,7 +24,13 @@ const MAX_FILE = 20 * 1024 * 1024;     // 20 MB per document
 const MAX_ITEM = 64 * 1024;
 const MAX_FILES = 30;                   // documents per item
 // An item's documents live in R2 under items/<id>/<file id>; items.has_file counts them.
-const fileKeys = async (env, id) => (await env.FILES.list({ prefix: `items/${id}/` })).objects.map((o) => o.key);
+// Items saved before that have one file at items/<id>, reached as file id LEGACY.
+const LEGACY = '0000000000000000';
+const fileKey = (id, fid) => (fid === LEGACY ? `items/${id}` : `items/${id}/${fid}`);
+const fileKeys = async (env, id) => [
+  ...(await env.FILES.list({ prefix: `items/${id}/` })).objects.map((o) => o.key),
+  ...((await env.FILES.head(`items/${id}`)) ? [`items/${id}`] : []),
+];
 async function dropFiles(env, id) {
   const keys = await fileKeys(env, id);
   if (keys.length) await env.FILES.delete(keys);
@@ -232,7 +238,7 @@ async function route(req, env, path, method) {
 
   if ((m = path.match(/^\/api\/items\/(\d+)\/files\/([a-f0-9]{16,32})$/))) {
     const it = await itemAccess(env, me.id, +m[1], method !== 'GET');
-    const key = `items/${it.id}/${m[2]}`;
+    const key = fileKey(it.id, m[2]);
     if (method === 'GET') {
       const obj = await env.FILES.get(key);
       if (!obj) err(404, 'Not found');
@@ -241,6 +247,7 @@ async function route(req, env, path, method) {
     }
     if (method === 'PUT' || method === 'DELETE') {
       if (method === 'PUT') {
+        if (m[2] === LEGACY) err(400, 'Bad file id');
         const buf = await req.arrayBuffer();
         if (buf.byteLength === 0 || buf.byteLength > MAX_FILE + 64) err(413, 'File too large (max 20 MB)');
         const keys = await fileKeys(env, it.id);

@@ -307,10 +307,11 @@ function ledgerRow(label, value, hidden) {
 
 // ---------- documents: each item holds several encrypted files; names and types sit in the item's own encrypted data ----------
 const MAX_FILE = 20 * 1024 * 1024;
-const filesOf = (d) => d.files || [];
+// items saved before multi-file support have one document, kept under the server's LEGACY id
+const filesOf = (d) => d.files || (d.fileName ? [{ id: '0000000000000000', name: d.fileName, type: d.fileType }] : []);
 const isImage = (f) => (f.type || '').startsWith('image/');
 const newFileId = () => Array.from(C.rand(12), (b) => b.toString(16).padStart(2, '0')).join('');
-const fileSize = (n) => (n < 1e6 ? `${Math.max(1, Math.round(n / 1e3))} KB` : `${(n / 1e6).toFixed(1)} MB`);
+const fileSize = (n) => (!n ? '' : n < 1e6 ? `${Math.max(1, Math.round(n / 1e3))} KB` : `${(n / 1e6).toFixed(1)} MB`);
 async function fileUrl(it, f) {
   const bytes = await C.open(S.cols.get(it.collection_id).key, await api(`/api/items/${it.id}/files/${f.id}`));
   return URL.createObjectURL(new Blob([bytes], { type: f.type || 'application/octet-stream' }));
@@ -390,7 +391,8 @@ function editView(it) {
           files.push({ id: fid, name: f.name, type: f.type, size: f.size });
         }
         await api(`/api/items/${id}`, { method: 'PUT', body: { data_enc: await seal() } });
-        for (const f of filesOf(d)) if (!keep.includes(f)) await api(`/api/items/${id}/files/${f.id}`, { method: 'DELETE' });
+        const kept = new Set(keep.map((f) => f.id));
+        for (const f of filesOf(d)) if (!kept.has(f.id)) await api(`/api/items/${id}/files/${f.id}`, { method: 'DELETE' });
         await loadVault();
         vaultView();
       } catch (x) { err.textContent = x.message; b.disabled = false; b.textContent = 'Save'; }
