@@ -1,0 +1,8 @@
+[{
+  "relation": ["delegate_permission/common.handle_all_urls"],
+  "target": {
+    "namespace": "android_app",
+    "package_name": "com.dewank.dewvault",
+    "sha256_cert_fingerprints": ["FC:60:5E:8E:CE:81:51:43:D2:83:4D:49:96:65:4E:56:AF:45:DD:9A:63:86:F8:DD:6D:D4:EB:8E:B7:39:54:F5"]
+  }
+}]
