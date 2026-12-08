@@ -86,7 +86,14 @@ fingerprint matches.
 **Browser / quick install:** Open the URL in Chrome or Edge and choose *Install app* (Android:
 *Add to Home screen*). This works immediately.
 
-**Native apps (recommended):** First set your Worker URL in `app/config.js` and in the `connect-src`
+**Android APK (simplest):** `android/` is a Trusted Web Activity: it opens the live site full screen in
+Chrome, so site updates reach the app without a new APK. `app/.well-known/assetlinks.json` holds the
+signing key's SHA-256 fingerprint, which is what hides the address bar. Build with JDK 17 and the
+Android SDK (`platforms;android-36`, `build-tools;35.0.0`): `./gradlew assembleRelease` in `android/`,
+then `zipalign` and `apksigner sign` with the keystore. Keep the keystore and its password backed up
+outside the repo: an installed app only accepts updates signed with the same key.
+
+**Native apps:** First set your Worker URL in `app/config.js` and in the `connect-src`
 of `src-tauri/tauri.conf.json`. Then install the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/)
 (Rust; Android Studio + NDK for Android) and run:
 

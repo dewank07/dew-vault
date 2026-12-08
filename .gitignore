@@ -5,3 +5,10 @@ src-tauri/target/
 src-tauri/gen/
 .claude/
 .DS_Store
+android/.gradle/
+android/**/build/
+android/local.properties
+*.keystore
+*.apk
+*.aab
+*.idsig
