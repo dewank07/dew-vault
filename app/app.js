@@ -64,6 +64,13 @@ const SAVED_PHONE = 'dewvault.phone';
 const savedPhone = () => { try { return localStorage.getItem(SAVED_PHONE) || ''; } catch { return ''; } };
 const rememberPhone = (p) => { try { p ? localStorage.setItem(SAVED_PHONE, p) : localStorage.removeItem(SAVED_PHONE); } catch {} };
 const PHONE_HINT = '98765 43210';
+// "Stay unlocked for 30 minutes": the session token is kept in IndexedDB, sealed with the
+// non-extractable vault key, so a refresh or reopening the app within that window skips the
+// code. The server ends the session 30 min after sign-in anyway; Lock clears it at once.
+const STAY_MS = 30 * 60 * 1000;
+const savedSession = () => idb('readonly', (st) => st.get('session')).catch(() => null);
+const keepSession = (v) => idb('readwrite', (st) => (v ? st.put(v, 'session') : st.delete('session'))).catch(() => {});
+const stayBox = () => h('label', { className: 'check' }, h('input', { type: 'checkbox', name: 'stay' }), 'Stay unlocked for 30 minutes');
 
 // Chrome/Edge/Android offer installing the PWA; show our own "Install app" link when they do.
 let installEvt = null;
@@ -107,13 +114,14 @@ function form(title, fields, label, onsubmit, ...extra) {
 const sub = (text) => h('p', { className: 'sub', 'data-top': '1' }, text);
 
 // ---------- lock / idle ----------
-function lock() {
+async function lock() {
+  await keepSession(null);
   S.token && fetch(API + '/api/logout', { method: 'POST', headers: { authorization: 'Bearer ' + S.token } }).catch(() => {});
   Object.assign(S, { token: null, encKey: null, priv: null, me: null, cols: new Map(), items: [] });
   location.reload(); // drop every in-memory key with the page
 }
 let idle;
-const bump = () => { clearTimeout(idle); if (S.token) idle = setTimeout(lock, IDLE_LOCK_MS); };
+const bump = () => { clearTimeout(idle); if (S.token) idle = setTimeout(lock, S.until ? S.until - Date.now() : IDLE_LOCK_MS); };
 ['pointerdown', 'keydown', 'scroll'].forEach((e) => addEventListener(e, bump, { passive: true }));
 
 async function copy(text) {
@@ -127,9 +135,10 @@ const copyBtn = (value, cls = '') => btn('Copy', async (e) => {
 }, cls);
 
 // ---------- sign in / enroll / first setup ----------
-async function signIn(phone, authKey, encKey, code) {
+async function signIn(phone, authKey, encKey, code, stay) {
   const { token } = await api('/api/login', { method: 'POST', body: { phone, authKey, code } });
   Object.assign(S, { token, encKey });
+  if (stay) { S.until = Date.now() + STAY_MS; await keepSession({ encKey, tokenEnc: await C.sealJson(encKey, token), until: S.until }); }
   await loadVault();
   bump();
   vaultView();
@@ -148,14 +157,14 @@ async function loginView(fp, withPassword = false) {
       const phone = normPhone(v.phone);
       const { kdfSalt } = await api('/api/prelogin', { method: 'POST', body: { phone } });
       const { encKey, authKey } = await C.deriveKeys(v.password, kdfSalt);
-      await signIn(phone, authKey, encKey, v.code);
+      await signIn(phone, authKey, encKey, v.code, v.stay === 'on');
       if (v.remember === 'on') { rememberPhone(phone); await rememberDevice({ phone, encKey, authEnc: await C.sealJson(encKey, authKey) }); }
       else await forgetMe();
     } catch (e) {
       form.code.value = ''; // a code works once; ask for a fresh one
       throw e;
     }
-  }, h('label', { className: 'check' }, h('input', { type: 'checkbox', name: 'remember', checked: true }), 'Remember me on this device, so next time only the code is needed'));
+  }, h('label', { className: 'check' }, h('input', { type: 'checkbox', name: 'remember', checked: true }), 'Remember me on this device, so next time only the code is needed'), stayBox());
   render(h('main', { className: 'narrow' },
     logo(),
     fp ? h('p', { className: 'ok-msg' }, 'Account ready. Read this key to the admin', keytag(fp)) : null,
@@ -171,9 +180,9 @@ function codeView(dev, fp) {
   const f = form('Unlock', [
     ['code', 'Code from your authenticator app', 'text', { inputmode: 'numeric', pattern: '\\d{6}', maxlength: 6, placeholder: '6 digits', autocomplete: 'one-time-code', class: 'mono' }],
   ], 'Unlock', async (v, form) => {
-    try { await signIn(dev.phone, await C.openJson(dev.encKey, dev.authEnc), dev.encKey, v.code); }
+    try { await signIn(dev.phone, await C.openJson(dev.encKey, dev.authEnc), dev.encKey, v.code, v.stay === 'on'); }
     catch (e) { form.code.value = ''; throw e; }
-  }, h('p', { className: 'sub', 'data-top': '1' }, 'Remembered on this device: ', h('span', { className: 'mono' }, dev.phone)));
+  }, stayBox(), h('p', { className: 'sub', 'data-top': '1' }, 'Remembered on this device: ', h('span', { className: 'mono' }, dev.phone)));
   render(h('main', { className: 'narrow' },
     logo(),
     fp ? h('p', { className: 'ok-msg' }, 'Account ready. Read this key to the admin', keytag(fp)) : null,
@@ -591,4 +600,14 @@ async function adminView() {
     h('p', { className: 'foot' }, 'Your key', keytag(fps.get(S.me.id))));
 }
 
-loginView();
+// Still inside a 30-minute window? Pick the session back up without asking for the code.
+(async () => {
+  const ses = await savedSession();
+  if (!ses || ses.until <= Date.now()) { if (ses) await keepSession(null); return loginView(); }
+  try {
+    Object.assign(S, { token: await C.openJson(ses.encKey, ses.tokenEnc), encKey: ses.encKey, until: ses.until });
+    await loadVault(); // a 401 here (session ended on the server) locks and reloads
+    bump();
+    vaultView();
+  } catch { await keepSession(null); Object.assign(S, { token: null, encKey: null, until: null }); loginView(); }
+})();
