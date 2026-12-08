@@ -22,6 +22,13 @@ const SESSION_TTL = 30 * 60;          // 30 min, the app also auto-locks after 5
 const INVITE_TTL = 48 * 3600;
 const MAX_FILE = 20 * 1024 * 1024;     // 20 MB per document
 const MAX_ITEM = 64 * 1024;
+const MAX_FILES = 30;                   // documents per item
+// An item's documents live in R2 under items/<id>/<file id>; items.has_file counts them.
+const fileKeys = async (env, id) => (await env.FILES.list({ prefix: `items/${id}/` })).objects.map((o) => o.key);
+async function dropFiles(env, id) {
+  const keys = await fileKeys(env, id);
+  if (keys.length) await env.FILES.delete(keys);
+}
 
 class HttpError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
 const err = (status, msg) => { throw new HttpError(status, msg); };
@@ -216,27 +223,32 @@ async function route(req, env, path, method) {
       return json({ ok: true });
     }
     if (method === 'DELETE') {
-      await env.FILES.delete(`items/${it.id}`);
+      await dropFiles(env, it.id);
       await DB.prepare('DELETE FROM items WHERE id = ?').bind(it.id).run();
       await audit(env, req, me.id, `item_delete:${it.id}`);
       return json({ ok: true });
     }
   }
 
-  if ((m = path.match(/^\/api\/items\/(\d+)\/file$/))) {
+  if ((m = path.match(/^\/api\/items\/(\d+)\/files\/([a-f0-9]{16,32})$/))) {
     const it = await itemAccess(env, me.id, +m[1], method !== 'GET');
+    const key = `items/${it.id}/${m[2]}`;
     if (method === 'GET') {
-      const obj = it.has_file && (await env.FILES.get(`items/${it.id}`));
+      const obj = await env.FILES.get(key);
       if (!obj) err(404, 'Not found');
       await audit(env, req, me.id, `file_read:${it.id}`);
       return new Response(obj.body, { headers: { 'content-type': 'application/octet-stream', 'cache-control': 'no-store' } });
     }
-    if (method === 'PUT') {
-      const buf = await req.arrayBuffer();
-      if (buf.byteLength === 0 || buf.byteLength > MAX_FILE + 64) err(413, 'File too large (max 20 MB)');
-      await env.FILES.put(`items/${it.id}`, buf);
-      await DB.prepare('UPDATE items SET has_file = 1 WHERE id = ?').bind(it.id).run();
-      await audit(env, req, me.id, `file_write:${it.id}`);
+    if (method === 'PUT' || method === 'DELETE') {
+      if (method === 'PUT') {
+        const buf = await req.arrayBuffer();
+        if (buf.byteLength === 0 || buf.byteLength > MAX_FILE + 64) err(413, 'File too large (max 20 MB)');
+        const keys = await fileKeys(env, it.id);
+        if (!keys.includes(key) && keys.length >= MAX_FILES) err(413, `Up to ${MAX_FILES} documents per item`);
+        await env.FILES.put(key, buf);
+      } else await env.FILES.delete(key);
+      await DB.prepare('UPDATE items SET has_file = ? WHERE id = ?').bind((await fileKeys(env, it.id)).length, it.id).run();
+      await audit(env, req, me.id, `file_${method === 'PUT' ? 'write' : 'delete'}:${it.id}`);
       return json({ ok: true });
     }
   }
@@ -300,8 +312,8 @@ async function route(req, env, path, method) {
 
   if ((m = path.match(/^\/api\/admin\/collections\/(\d+)$/)) && method === 'DELETE') {
     const cid = +m[1];
-    const files = await DB.prepare('SELECT id FROM items WHERE collection_id = ? AND has_file = 1').bind(cid).all();
-    if (files.results.length) await env.FILES.delete(files.results.map((f) => `items/${f.id}`));
+    const files = await DB.prepare('SELECT id FROM items WHERE collection_id = ? AND has_file > 0').bind(cid).all();
+    for (const f of files.results) await dropFiles(env, f.id);
     await DB.prepare('DELETE FROM collections WHERE id = ?').bind(cid).run();
     await audit(env, req, me.id, `collection_delete:${cid}`);
     return json({ ok: true });
