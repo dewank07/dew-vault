@@ -300,26 +300,26 @@ function vaultView() {
 // ---------- cards: number, name, expiry, CVV and PIN, typed in (a web app cannot read the chip) ----------
 const digits = (s) => String(s || '').replace(/\D/g, '');
 
-// Inside the Android app, Chrome opens a message channel from the app's native side to this page
-// (the app speaks as this site's own origin, granted by assetlinks use_as_origin) and the app sends
-// what it read from a card's chip. In a plain browser none of this happens and the Scan card button never shows.
-const SCAN_INTENT = 'intent:#Intent;action=com.dewank.dewvault.SCAN_CARD;package=com.dewank.dewvault;end';
-let nativePort = null, onCardScanned = null;
-// Chrome sets this referrer when the app opens the page; remembered for this tab across Lock reloads
+// Inside the Android app, Scan card opens the app's NFC screen with a one-time id and AES key. The app reads
+// the chip, seals the card with that key and leaves it at /api/scan/<id>; this page collects and opens it.
+// The server only ever holds ciphertext. In a plain browser the button never shows.
 if (document.referrer.startsWith('android-app://com.dewank.dewvault')) sessionStorage.setItem('inApp', '1');
 const inApp = sessionStorage.getItem('inApp') === '1';
-const fromNative = (data) => {
-  let m; try { m = JSON.parse(data); } catch { return; }
-  if (m.type === 'card' && onCardScanned) onCardScanned(m);
-};
-addEventListener('message', (e) => {
-  if (e.origin !== location.origin) return; // the app speaks as this site; other sites cannot
-  if (e.ports?.[0]) {
-    nativePort = e.ports[0]; nativePort.onmessage = (m) => fromNative(m.data);
-    document.querySelectorAll('button.scan').forEach((b) => { b.hidden = false; }); // channel can open after the form
+const hexOf = (u8) => [...u8].map((b) => b.toString(16).padStart(2, '0')).join('');
+async function scanCard(alive, onCard) {
+  const id = hexOf(crypto.getRandomValues(new Uint8Array(16)));
+  const raw = crypto.getRandomValues(new Uint8Array(32));
+  const key = await crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['decrypt']);
+  location.href = `intent:#Intent;action=com.dewank.dewvault.SCAN_CARD;package=com.dewank.dewvault;S.id=${id};S.key=${hexOf(raw)};end`;
+  raw.fill(0);
+  for (const until = Date.now() + 3 * 60e3; Date.now() < until && alive();) {
+    await new Promise((r) => setTimeout(r, 1500));
+    let r; try { r = await api('/api/scan/' + id); } catch { continue; } // 404 until the card is tapped
+    const sealed = Uint8Array.from(atob(r.data), (c) => c.charCodeAt(0));
+    const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: sealed.slice(0, 12) }, key, sealed.slice(12));
+    return onCard(JSON.parse(new TextDecoder().decode(plain)));
   }
-  fromNative(e.data);
-});
+}
 const groupNum = (n) => digits(n).replace(/(\d{4})(?=\d)/g, '$1 ');
 const last4 = (n) => digits(n).slice(-4);
 
@@ -401,16 +401,15 @@ function editView(it) {
   const loginFields = h('div', {},
     h('label', {}, 'Username or account number', h('input', { name: 'username', value: d.username || '', autocomplete: 'off', class: 'mono' })),
     h('label', {}, 'Password or PIN', h('div', { className: 'bar' }, pw, btn('Generate', () => { pw.value = C.generatePassword(); }))));
-  const scanBtn = () => h('button', { type: 'button', className: 'scan', hidden: !nativePort && !inApp, onclick: () => {
-    onCardScanned = (m) => {
+  const scanBtn = () => h('button', { type: 'button', className: 'scan', hidden: !inApp, onclick: () => {
+    scanCard(() => cardFields.isConnected, (m) => {
       const f = cardFields.closest('form');
       f.number.value = groupNum(m.number);
       if (m.expiry) f.expiry.value = m.expiry;
       if (m.holder && !f.holder.value) f.holder.value = m.holder;
       if (!f.title.value) f.title.value = 'Bank card ' + last4(m.number);
       (m.holder ? f.cvv : f.holder).focus();
-    };
-    location.href = SCAN_INTENT;
+    }).catch(() => {});
   } }, icon('card'), 'Scan card by tapping it on the phone');
   const cardFields = h('div', {},
     scanBtn(),

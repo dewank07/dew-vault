@@ -130,6 +130,7 @@ async function route(req, env, path, method) {
     : {};
   const json = (d) => Response.json(d);
   const DB = env.DB;
+  let m;
 
   // ---- public ----
   if (method === 'POST' && path === '/api/setup') {
@@ -190,9 +191,30 @@ async function route(req, env, path, method) {
     return json({ token });
   }
 
+  // ---- card scan drop-off: the Android scan screen leaves the card here, sealed with a one-time key
+  // that only the page holding the form knows; the server sees ciphertext only. Write-once, short-lived.
+  if ((m = path.match(/^\/api\/scan\/([a-f0-9]{32})$/)) && method === 'PUT') {
+    const data = await req.text();
+    if (!/^[A-Za-z0-9+/=]{24,700}$/.test(data)) err(400, 'Bad request');
+    const key = `scans/${m[1]}`;
+    if (await env.FILES.head(key)) err(409, 'Already sent');
+    await env.FILES.put(key, data);
+    // ponytail: sweeps stale drop-offs on each write; fine at family scale
+    const old = await env.FILES.list({ prefix: 'scans/' });
+    await Promise.all(old.objects.filter((o) => Date.now() - o.uploaded.getTime() > 600e3).map((o) => env.FILES.delete(o.key)));
+    return json({ ok: true });
+  }
+
   // ---- signed in ----
   const me = await sessionUser(req, env);
   if (!me) err(401, 'Signed out');
+
+  if ((m = path.match(/^\/api\/scan\/([a-f0-9]{32})$/)) && method === 'GET') {
+    const obj = await env.FILES.get(`scans/${m[1]}`);
+    if (!obj) err(404, 'Not yet');
+    await env.FILES.delete(`scans/${m[1]}`);
+    return json({ data: await obj.text() });
+  }
 
   if (method === 'POST' && path === '/api/logout') {
     await DB.prepare('DELETE FROM sessions WHERE token_hash = ?')
@@ -220,7 +242,6 @@ async function route(req, env, path, method) {
     return json({ id: r.meta.last_row_id });
   }
 
-  let m;
   if ((m = path.match(/^\/api\/items\/(\d+)$/))) {
     const it = await itemAccess(env, me.id, +m[1], true);
     if (method === 'PUT') {

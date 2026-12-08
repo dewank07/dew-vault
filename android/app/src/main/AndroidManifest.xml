@@ -22,6 +22,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.dewank.dewvault">
     <!-- reading bank card chips for the "Scan card" button; the app still installs without NFC -->
+    <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.NFC" />
     <uses-feature android:name="android.hardware.nfc" android:required="false" />
 
@@ -185,9 +186,6 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/filepaths" />
         </provider>
-
-        <!-- Chrome binds here to carry the page message channel (card scan) -->
-        <service android:name="androidx.browser.customtabs.PostMessageService" android:exported="true" />
 
         <service
             android:name=".DelegationService"
